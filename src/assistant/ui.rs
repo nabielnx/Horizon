@@ -517,7 +517,7 @@ impl Window {
         let mut rows = Vec::with_capacity(messages.len());
         for (user, text, file) in messages {
             let w = if user { clip.2 * 0.83 } else { clip.2 };
-            let h = unsafe { c.design_measure(text, w - 18., (11.5, 500, 3)).1.ceil() };
+            let h = c.design_measure(text, w - 18., (11.5, 500, 3)).1.ceil();
             let total = h + if file.is_some() { 31. } else { 14. };
             rows.push((user, text, file, w, h, total, y));
             y += total + 6.;
@@ -528,27 +528,25 @@ impl Window {
         } else {
             self.assistant.scroll.clamp(0., scroll_max)
         };
-        unsafe {
-            c.push_design_clip(clip);
-            for (user, text, file, w, h, total, start) in rows {
-                let y = clip.1 + start - scroll;
-                if y + total <= clip.1 || y >= clip.1 + clip.3 {
-                    continue;
-                }
-                let x = if user { clip.0 + clip.2 - w } else { clip.0 };
-                c.rect(x, y, w, total, 8., if user { 0x35323e } else { 0x242426 });
-                c.design_text(text, (x + 9., y + 6., w - 18., h + 2.), (11.5, 500, 3), INK);
-                if let Some(file) = file {
-                    c.design_text(
-                        file,
-                        (x + 9., y + h + 9., w - 18., 17.),
-                        (9., 500, 0),
-                        0xbab4ce,
-                    );
-                }
+        c.push_design_clip(clip);
+        for (user, text, file, w, h, total, start) in rows {
+            let y = clip.1 + start - scroll;
+            if y + total <= clip.1 || y >= clip.1 + clip.3 {
+                continue;
             }
-            c.pop_design_clip();
+            let x = if user { clip.0 + clip.2 - w } else { clip.0 };
+            c.rect(x, y, w, total, 8., if user { 0x35323e } else { 0x242426 });
+            c.design_text(text, (x + 9., y + 6., w - 18., h + 2.), (11.5, 500, 3), INK);
+            if let Some(file) = file {
+                c.design_text(
+                    file,
+                    (x + 9., y + h + 9., w - 18., 17.),
+                    (9., 500, 0),
+                    0xbab4ce,
+                );
+            }
         }
+        c.pop_design_clip();
         self.assistant.scroll_max = scroll_max;
         self.assistant.scroll = scroll;
     }

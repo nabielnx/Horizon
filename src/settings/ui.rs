@@ -1,6 +1,6 @@
 //! Settings uses neutral charcoal surfaces with solid selection fills.
-use crate::*;
 use super::icons as settings_icons;
+use crate::*;
 
 const X: f32 = 204.;
 const W: f32 = 482.;
@@ -36,41 +36,35 @@ impl Window {
             && (self.pointer.1 as f32) < b.1 + b.3
     }
     unsafe fn settings_card(&self, c: &Canvas, y: f32, height: f32) {
-        unsafe {
-            c.rect(X, y, W, height, 12., CARD);
-            c.outline(X, y, W, height, 12., BORDER);
-        }
+        c.rect(X, y, W, height, 12., CARD);
+        c.outline(X, y, W, height, 12., BORDER);
     }
     unsafe fn settings_divider(&self, c: &Canvas, y: f32) {
-        unsafe { c.rect(X + 16., y, W - 32., 1., 0., BORDER) }
+        c.rect(X + 16., y, W - 32., 1., 0., BORDER)
     }
     unsafe fn settings_caption(&self, c: &Canvas, text: &str, y: f32) {
-        unsafe {
-            c.text(text, X + 2., y, W, 10., true, MUTED_TEXT);
-        }
+        c.text(text, X + 2., y, W, 10., true, MUTED_TEXT);
     }
     unsafe fn settings_button(&self, c: &Canvas, b: (f32, f32, f32, f32), selected: bool) -> f32 {
-        unsafe {
-            let hovered = self.settings_hover(b);
-            let hover = c.hover_amount(b, hovered);
-            let press = c.animate_value(b, 1, f32::from(self.pressed && hovered), motion::PRESS);
-            let active = c.animate_value(b, 2, f32::from(selected), motion::STATE);
-            let dy = if self.shared.borrow().data.settings.motion {
-                press
-            } else {
-                0.
-            };
-            let fill = motion::mix(CONTROL, SELECTED, active);
-            c.rect(
-                b.0,
-                b.1 + dy,
-                b.2,
-                b.3,
-                8.,
-                motion::mix(fill, 0x606060, hover * 0.25),
-            );
-            dy
-        }
+        let hovered = self.settings_hover(b);
+        let hover = c.hover_amount(b, hovered);
+        let press = c.animate_value(b, 1, f32::from(self.pressed && hovered), motion::PRESS);
+        let active = c.animate_value(b, 2, f32::from(selected), motion::STATE);
+        let dy = if self.shared.borrow().data.settings.motion {
+            press
+        } else {
+            0.
+        };
+        let fill = motion::mix(CONTROL, SELECTED, active);
+        c.rect(
+            b.0,
+            b.1 + dy,
+            b.2,
+            b.3,
+            8.,
+            motion::mix(fill, 0x606060, hover * 0.25),
+        );
+        dy
     }
     unsafe fn settings_action(
         &mut self,
@@ -104,16 +98,14 @@ impl Window {
         step: i32,
         y: i32,
     ) {
-        unsafe {
-            c.text(title, X + 16., y as f32 + 17., 244., 12., true, INK);
-            self.settings_stepper(
-                c,
-                (X + W - 178., y as f32 + 8., 162., 32.),
-                value,
-                key,
-                step,
-            );
-        }
+        c.text(title, X + 16., y as f32 + 17., 244., 12., true, INK);
+        self.settings_stepper(
+            c,
+            (X + W - 178., y as f32 + 8., 162., 32.),
+            value,
+            key,
+            step,
+        );
     }
     unsafe fn settings_stepper(
         &mut self,
@@ -162,63 +154,61 @@ impl Window {
         on: bool,
         y: i32,
     ) {
-        unsafe {
-            let b = (X + 4., y as f32 + 3., W - 8., 54.);
-            let hover = c.hover_amount(b, self.settings_hover(b));
-            c.rect(
-                b.0,
-                b.1,
-                b.2,
-                b.3,
-                8.,
-                motion::mix(CARD, CONTROL, hover * 0.55),
-            );
-            c.text(title, X + 16., y as f32 + 11., 354., 12., true, INK);
-            c.text(
-                detail,
-                X + 16.,
-                y as f32 + 32.,
-                354.,
-                10.,
-                false,
-                MUTED_TEXT,
-            );
-            let t = c.animate_value(
-                (620., y as f32 + 17., 46., 26.),
-                2,
-                f32::from(on),
-                motion::STATE,
-            );
-            c.rect(
-                620.,
-                y as f32 + 17.,
-                46.,
-                26.,
-                13.,
-                motion::mix(0x383838, PRIMARY, t),
-            );
-            let press = c.animate_value(
-                b,
-                1,
-                f32::from(self.pressed && self.settings_hover(b)),
-                motion::PRESS,
-            );
-            c.rect(
-                623. + 20. * t,
-                y as f32 + 20.,
-                20. + press,
-                20.,
-                10.,
-                0xf5f5f5,
-            );
-            self.hit(
-                b.0 as i32,
-                b.1 as i32,
-                b.2 as i32,
-                b.3 as i32,
-                Action::Setting(key, 1),
-            );
-        }
+        let b = (X + 4., y as f32 + 3., W - 8., 54.);
+        let hover = c.hover_amount(b, self.settings_hover(b));
+        c.rect(
+            b.0,
+            b.1,
+            b.2,
+            b.3,
+            8.,
+            motion::mix(CARD, CONTROL, hover * 0.55),
+        );
+        c.text(title, X + 16., y as f32 + 11., 354., 12., true, INK);
+        c.text(
+            detail,
+            X + 16.,
+            y as f32 + 32.,
+            354.,
+            10.,
+            false,
+            MUTED_TEXT,
+        );
+        let t = c.animate_value(
+            (620., y as f32 + 17., 46., 26.),
+            2,
+            f32::from(on),
+            motion::STATE,
+        );
+        c.rect(
+            620.,
+            y as f32 + 17.,
+            46.,
+            26.,
+            13.,
+            motion::mix(0x383838, PRIMARY, t),
+        );
+        let press = c.animate_value(
+            b,
+            1,
+            f32::from(self.pressed && self.settings_hover(b)),
+            motion::PRESS,
+        );
+        c.rect(
+            623. + 20. * t,
+            y as f32 + 20.,
+            20. + press,
+            20.,
+            10.,
+            0xf5f5f5,
+        );
+        self.hit(
+            b.0 as i32,
+            b.1 as i32,
+            b.2 as i32,
+            b.3 as i32,
+            Action::Setting(key, 1),
+        );
     }
     pub(crate) unsafe fn draw_settings(&mut self, c: &Canvas, state: &Shared) {
         unsafe {

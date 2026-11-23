@@ -143,33 +143,31 @@ impl Window {
         primary: bool,
         accent: Option<u32>,
     ) {
-        unsafe {
-            let hover = self.pointer.0 >= x
-                && self.pointer.0 < x + w
-                && self.pointer.1 >= y
-                && self.pointer.1 < y + h;
-            let rad = (h as f32 / 2.).min(8.);
-            let offset = c.control_glass(
-                x as f32,
-                y as f32,
-                w as f32,
-                h as f32,
-                rad,
-                accent.or_else(|| (!self.settings).then(|| page_accent(self.page))),
-                hover,
-                primary,
-            );
-            c.center(
-                label,
-                x as f32,
-                y as f32 + (h as f32 - 12.) / 2. + offset,
-                w as f32,
-                11.,
-                true,
-                if primary || hover { 0xffffff } else { 0xe2e8f0 },
-            );
-            self.hit(x, y, w, h, action);
-        }
+        let hover = self.pointer.0 >= x
+            && self.pointer.0 < x + w
+            && self.pointer.1 >= y
+            && self.pointer.1 < y + h;
+        let rad = (h as f32 / 2.).min(8.);
+        let offset = c.control_glass(
+            x as f32,
+            y as f32,
+            w as f32,
+            h as f32,
+            rad,
+            accent.or_else(|| (!self.settings).then(|| page_accent(self.page))),
+            hover,
+            primary,
+        );
+        c.center(
+            label,
+            x as f32,
+            y as f32 + (h as f32 - 12.) / 2. + offset,
+            w as f32,
+            11.,
+            true,
+            if primary || hover { 0xffffff } else { 0xe2e8f0 },
+        );
+        self.hit(x, y, w, h, action);
     }
     pub(super) unsafe fn icon_button(
         &mut self,
@@ -180,48 +178,45 @@ impl Window {
         action: Action,
         selected: bool,
     ) {
-        unsafe {
-            let hover = self.pointer.0 >= x
-                && self.pointer.0 < x + 38
-                && self.pointer.1 >= y
-                && self.pointer.1 < y + 38;
-            let draw_y = y;
-            let offset = c.control_glass(
-                x as f32,
-                draw_y as f32,
-                38.,
-                38.,
-                10.,
-                Some(button_accent(self.page, action)),
-                hover,
-                selected,
+        let hover = self.pointer.0 >= x
+            && self.pointer.0 < x + 38
+            && self.pointer.1 >= y
+            && self.pointer.1 < y + 38;
+        let draw_y = y;
+        let offset = c.control_glass(
+            x as f32,
+            draw_y as f32,
+            38.,
+            38.,
+            10.,
+            Some(button_accent(self.page, action)),
+            hover,
+            selected,
+        );
+        if name == "heart" && selected {
+            c.icon_filled(
+                "heart",
+                x as f32 + 10.,
+                draw_y as f32 + 10. + offset,
+                18.,
+                0xff4272,
             );
-            if name == "heart" && selected {
-                c.icon_filled(
-                    "heart",
-                    x as f32 + 10.,
-                    draw_y as f32 + 10. + offset,
-                    18.,
-                    0xff4272,
-                );
-            } else {
-                c.icon(
-                    name,
-                    x as f32 + 10.,
-                    draw_y as f32 + 10. + offset,
-                    18.,
-                    match name {
-                        "mic-2" => 0xfff396bf,
-                        "play" | "pause" | "external-link" | "plus" => 0xff81dfb5,
-                        "folder" | "rotate-ccw" => 0xffedc783,
-                        "copy" => 0xff9ecafa,
-                        "heart" => 0xfff3a1b9,
-                        _ => 0xffe0e9f0,
-                    },
-                );
-            }
-            self.hit(x, y, 38, 38, action);
-        }
+        } else {
+            c.icon(
+                name,
+                x as f32 + 10.,
+                draw_y as f32 + 10. + offset,
+                18.,
+                match name {
+                    "mic-2" => 0xfff396bf,
+                    "play" | "pause" | "external-link" | "plus" => 0xff81dfb5,
+                    "folder" | "rotate-ccw" => 0xffedc783,
+                    "copy" => 0xff9ecafa,
+                    "heart" => 0xfff3a1b9,
+                    _ => 0xffe0e9f0,
+                },
+            );
+        self.hit(x, y, 38, 38, action);
     }
     unsafe fn draw_notch(&mut self, c: &Canvas, state: &Shared) {
         unsafe {

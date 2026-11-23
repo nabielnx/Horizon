@@ -158,16 +158,14 @@ impl CompactActivity {
 }
 
 unsafe fn mono_badge(c: &Canvas, icon: &'static str, b: (f32, f32, f32, f32)) {
-    unsafe {
-        c.glass_button(b, b.2 * 0.28, false);
-        c.icon(
-            icon,
-            b.0 + b.2 * 0.12,
-            b.1 + b.3 * 0.12,
-            b.2 * 0.76,
-            0xffffff,
-        );
-    }
+    c.glass_button(b, b.2 * 0.28, false);
+    c.icon(
+        icon,
+        b.0 + b.2 * 0.12,
+        b.1 + b.3 * 0.12,
+        b.2 * 0.76,
+        0xffffff,
+    );
 }
 unsafe fn asset(c: &Canvas, name: &'static str, b: (f32, f32, f32, f32)) {
     let bytes: &[u8] = match name {
@@ -184,24 +182,20 @@ unsafe fn asset(c: &Canvas, name: &'static str, b: (f32, f32, f32, f32)) {
         "delete-event" => include_bytes!("../assets/figma/delete-event.png"),
         _ => return,
     };
-    unsafe {
-        let b = if name == "nav-music" {
-            b
-        } else {
-            c.scaled_icon_bounds(b)
-        };
-        let _ = c.design_asset(name, bytes, b);
-    }
+    let b = if name == "nav-music" {
+        b
+    } else {
+        c.scaled_icon_bounds(b)
+    };
+    let _ = c.design_asset(name, bytes, b);
 }
 unsafe fn label(c: &Canvas, text: &str, b: (f32, f32, f32), style: (f32, u16, u32, u8)) {
-    unsafe {
-        c.design_text(
-            text,
-            (b.0, b.1, b.2, style.0 * 1.6),
-            (style.0, style.1, style.3),
-            style.2,
-        );
-    }
+    c.design_text(
+        text,
+        (b.0, b.1, b.2, style.0 * 1.6),
+        (style.0, style.1, style.3),
+        style.2,
+    );
 }
 
 impl Window {
@@ -238,37 +232,33 @@ impl Window {
         b: (f32, f32, f32, f32),
         design: bool,
     ) {
-        unsafe {
-            let (scale, offset) = if design {
-                self.figma_transform()
-            } else {
-                (1., 0.)
-            };
-            let pointer = (
-                (self.pointer.0 as f32 - offset) / scale,
-                self.pointer.1 as f32,
+        let (scale, offset) = if design {
+            self.figma_transform()
+        } else {
+            (1., 0.)
+        };
+        let pointer = (
+            (self.pointer.0 as f32 - offset) / scale,
+            self.pointer.1 as f32,
+        );
+        let hover =
+            pointer.0 >= b.0 && pointer.0 < b.0 + b.2 && pointer.1 >= b.1 && pointer.1 < b.1 + b.3;
+        let look = self.companion_pointer.map_or((0., 0.), |position| {
+            mascot::cursor_look(position, (b.0 * scale + offset, b.1, b.2 * scale, b.3))
+        });
+        let motion = self.shared.borrow().data.settings.motion && !self.offscreen;
+        let interacting = hover || !self.settings && self.hovered;
+        c.presence_eyes(b, self.companion.eyes(motion, interacting, look));
+        if design {
+            self.figma_hit(b, Action::PetMascot);
+        } else {
+            self.hit(
+                b.0 as i32,
+                b.1 as i32,
+                b.2 as i32,
+                b.3 as i32,
+                Action::PetMascot,
             );
-            let hover = pointer.0 >= b.0
-                && pointer.0 < b.0 + b.2
-                && pointer.1 >= b.1
-                && pointer.1 < b.1 + b.3;
-            let look = self.companion_pointer.map_or((0., 0.), |position| {
-                mascot::cursor_look(position, (b.0 * scale + offset, b.1, b.2 * scale, b.3))
-            });
-            let motion = self.shared.borrow().data.settings.motion && !self.offscreen;
-            let interacting = hover || !self.settings && self.hovered;
-            c.presence_eyes(b, self.companion.eyes(motion, interacting, look));
-            if design {
-                self.figma_hit(b, Action::PetMascot);
-            } else {
-                self.hit(
-                    b.0 as i32,
-                    b.1 as i32,
-                    b.2 as i32,
-                    b.3 as i32,
-                    Action::PetMascot,
-                );
-            }
         }
     }
     unsafe fn figma_lyric(
@@ -279,43 +269,41 @@ impl Window {
         b: (f32, f32, f32, f32),
         style: (f32, u16, u8),
     ) {
-        unsafe {
-            if !settings.show_lyrics || track.lyrics.is_empty() {
-                c.design_text(idle_lyric(track, settings.show_lyrics), b, style, 0xffffff);
-                return;
-            }
-            let position = track.position_now();
-            let frame = track.lyric_frame(position, settings.motion);
-            c.push_design_clip(b);
-            if let Some((index, fade)) = frame.outgoing {
-                let line = &track.lyrics[index];
-                let next = track.next_lyric_time(index);
-                let (overlap, lift) = if frame.active.is_some() {
-                    (0.5, 9.)
-                } else {
-                    (1., 0.)
-                };
-                c.design_karaoke(
-                    line,
-                    (line.playback_end(next), next),
-                    (b.0, b.1 - lift - 7. * fade, b.2, b.3),
-                    style,
-                    true,
-                    overlap * (1. - fade),
-                );
-            }
-            if let Some(index) = frame.active {
-                c.design_karaoke(
-                    &track.lyrics[index],
-                    (position, track.next_lyric_time(index)),
-                    (b.0, b.1 + 2. * (1. - frame.entry), b.2, b.3),
-                    style,
-                    true,
-                    0.88 + 0.12 * frame.entry,
-                );
-            }
-            c.pop_design_clip();
+        if !settings.show_lyrics || track.lyrics.is_empty() {
+            c.design_text(idle_lyric(track, settings.show_lyrics), b, style, 0xffffff);
+            return;
         }
+        let position = track.position_now();
+        let frame = track.lyric_frame(position, settings.motion);
+        c.push_design_clip(b);
+        if let Some((index, fade)) = frame.outgoing {
+            let line = &track.lyrics[index];
+            let next = track.next_lyric_time(index);
+            let (overlap, lift) = if frame.active.is_some() {
+                (0.5, 9.)
+            } else {
+                (1., 0.)
+            };
+            c.design_karaoke(
+                line,
+                (line.playback_end(next), next),
+                (b.0, b.1 - lift - 7. * fade, b.2, b.3),
+                style,
+                true,
+                overlap * (1. - fade),
+            );
+        }
+        if let Some(index) = frame.active {
+            c.design_karaoke(
+                &track.lyrics[index],
+                (position, track.next_lyric_time(index)),
+                (b.0, b.1 + 2. * (1. - frame.entry), b.2, b.3),
+                style,
+                true,
+                0.88 + 0.12 * frame.entry,
+            );
+        }
+        c.pop_design_clip();
     }
     pub(super) fn figma_transform(&self) -> (f32, f32) {
         let width = self.client_width(&self.shared.borrow().data.settings) as f32;
@@ -341,45 +329,43 @@ impl Window {
         track: &media::Track,
         b: (f32, f32, f32, f32),
     ) {
-        unsafe {
-            let position = track.position_now();
-            let progress = if track.duration > 0. {
-                (position / track.duration).clamp(0., 1.) as f32
-            } else {
-                0.
-            };
-            let motion = state.data.settings.motion;
-            let compact = !self.expanded && self.mode == shell_policy::Mode::Compact;
-            let rail_h = if compact { 0. } else { 4. };
-            let bottom = b.1 + b.3;
-            let rail_center = if compact { bottom } else { bottom - 3.5 };
-            c.mini_wave_tinted(
-                (
-                    b.0 - 2.,
-                    rail_center - 5. - rail_h / 2.,
-                    b.2 + 4.,
-                    (b.3 - 6.).clamp(2.2, 14.),
-                ),
-                progress,
-                if motion { position * 1.8 } else { 0. },
-                motion && track.playing,
-                Some(cover_wave_tints(track)),
-                rail_h,
+        let position = track.position_now();
+        let progress = if track.duration > 0. {
+            (position / track.duration).clamp(0., 1.) as f32
+        } else {
+            0.
+        };
+        let motion = state.data.settings.motion;
+        let compact = !self.expanded && self.mode == shell_policy::Mode::Compact;
+        let rail_h = if compact { 0. } else { 4. };
+        let bottom = b.1 + b.3;
+        let rail_center = if compact { bottom } else { bottom - 3.5 };
+        c.mini_wave_tinted(
+            (
+                b.0 - 2.,
+                rail_center - 5. - rail_h / 2.,
+                b.2 + 4.,
+                (b.3 - 6.).clamp(2.2, 14.),
+            ),
+            progress,
+            if motion { position * 1.8 } else { 0. },
+            motion && track.playing,
+            Some(cover_wave_tints(track)),
+            rail_h,
+        );
+        if !compact {
+            let thumb = 11.;
+            c.ellipse(
+                b.0 + b.2 * progress - thumb / 2.,
+                rail_center - thumb / 2.,
+                thumb,
+                thumb,
+                0xffffff,
             );
-            if !compact {
-                let thumb = 11.;
-                c.ellipse(
-                    b.0 + b.2 * progress - thumb / 2.,
-                    rail_center - thumb / 2.,
-                    thumb,
-                    thumb,
-                    0xffffff,
-                );
-                let hit_top = b.1.min(rail_center - thumb / 2.);
-                let hit_bottom = (b.1 + b.3).max(rail_center + thumb / 2.);
-                if track.can_seek {
-                    self.figma_hit((b.0, hit_top, b.2, hit_bottom - hit_top), Action::Seek);
-                }
+            let hit_top = b.1.min(rail_center - thumb / 2.);
+            let hit_bottom = (b.1 + b.3).max(rail_center + thumb / 2.);
+            if track.can_seek {
+                self.figma_hit((b.0, hit_top, b.2, hit_bottom - hit_top), Action::Seek);
             }
         }
     }
@@ -425,12 +411,10 @@ impl Window {
         radius: f32,
         action: Action,
     ) -> f32 {
-        unsafe {
-            let hover = self.figma_hover(b);
-            let dy = c.glass_button(b, radius, hover);
-            self.figma_hit(b, action);
-            dy
-        }
+        let hover = self.figma_hover(b);
+        let dy = c.glass_button(b, radius, hover);
+        self.figma_hit(b, action);
+        dy
     }
     unsafe fn figma_asset_button(
         &mut self,
@@ -503,7 +487,7 @@ impl Window {
         action: Action,
         active: bool,
     ) -> f32 {
-        let dy = unsafe { c.glass_content(b, radius, self.figma_hover(b), Some(active), |_| {}) };
+        let dy = c.glass_content(b, radius, self.figma_hover(b), Some(active), |_| {});
         self.figma_hit(b, action);
         dy
     }
@@ -861,96 +845,92 @@ impl Window {
         }
     }
     pub(super) unsafe fn figma_sidebar(&mut self, c: &Canvas, track: &media::Track) {
-        unsafe {
-            let bottom = sidebar_bottom();
-            let max_scroll = sidebar_max_scroll(SIDEBAR_ICONS.len());
-            let scroll = self.sidebar_scroll.clamp(0., max_scroll);
-            let animate = self.shared.borrow().data.settings.motion;
-            c.push_design_clip((5., SIDEBAR_TOP - 2., 53., bottom - SIDEBAR_TOP + 4.));
-            for (i, (page, icon)) in SIDEBAR_ICONS.into_iter().enumerate() {
-                let y = SIDEBAR_TOP + i as f32 * SIDEBAR_STEP;
-                let key = (14., y, SIDEBAR_SIZE, SIDEBAR_SIZE);
-                let y = y - scroll;
-                let hit_y = y.max(SIDEBAR_TOP);
-                let hit_h = (y + SIDEBAR_SIZE).min(bottom) - hit_y;
-                if hit_h <= 0. {
-                    continue;
-                }
-                let hit = (14., hit_y, SIDEBAR_SIZE, hit_h);
-                let hovered = self.figma_hover(hit);
-                let hover = c.hover_amount(key, hovered);
-                let selection =
-                    c.animate_value(key, 2, f32::from(page == self.page), motion::STATE);
-                let press =
-                    c.animate_value(key, 1, f32::from(self.pressed && hovered), motion::PRESS);
-                let dy = if animate { -hover + press * 1.5 } else { 0. };
-                let plate = (14., y + dy, SIDEBAR_SIZE, SIDEBAR_SIZE);
-                c.glass_panel(
-                    plate,
-                    11.,
-                    motion::mix(
-                        motion::mix(0x242424, 0x515153, selection),
-                        0x666668,
-                        hover * 0.25,
-                    ),
-                    hover,
-                );
-                let marker_h = 14. * selection;
-                let accent = match page {
-                    0 => render::wave_front_color(cover_wave_tints(track)[0]),
-                    1 => FOCUS_ACCENT,
-                    assistant::PAGE => 0xcbb6ff,
-                    _ => ui::page_accent(page),
-                };
-                if marker_h > 0.05 {
-                    c.rect(
-                        7.,
-                        plate.1 + (SIDEBAR_SIZE - marker_h) / 2.,
-                        2.,
-                        marker_h,
-                        1.,
-                        motion::mix(0xe9e9ec, accent, selection),
-                    );
-                }
-                c.icon_centered_tinted(icon, plate, 24., motion::mix(0xffffff, accent, selection));
-                self.figma_hit(hit, Action::Page(page));
+        let bottom = sidebar_bottom();
+        let max_scroll = sidebar_max_scroll(SIDEBAR_ICONS.len());
+        let scroll = self.sidebar_scroll.clamp(0., max_scroll);
+        let animate = self.shared.borrow().data.settings.motion;
+        c.push_design_clip((5., SIDEBAR_TOP - 2., 53., bottom - SIDEBAR_TOP + 4.));
+        for (i, (page, icon)) in SIDEBAR_ICONS.into_iter().enumerate() {
+            let y = SIDEBAR_TOP + i as f32 * SIDEBAR_STEP;
+            let key = (14., y, SIDEBAR_SIZE, SIDEBAR_SIZE);
+            let y = y - scroll;
+            let hit_y = y.max(SIDEBAR_TOP);
+            let hit_h = (y + SIDEBAR_SIZE).min(bottom) - hit_y;
+            if hit_h <= 0. {
+                continue;
             }
-            c.pop_design_clip();
-            if max_scroll > 0. {
-                let track = bottom - SIDEBAR_TOP;
-                let thumb = (track * track / (track + max_scroll)).max(20.);
-                c.rect(56., SIDEBAR_TOP, 1., track, 0.5, 0x434343);
-                c.rect(
-                    56.,
-                    SIDEBAR_TOP + (track - thumb) * scroll / max_scroll,
-                    1.,
-                    thumb,
-                    0.5,
-                    0xb8b8b8,
-                );
-            }
-            let settings_bounds = (14., sidebar_settings_y(), SIDEBAR_SIZE, SIDEBAR_SIZE);
-            c.rect(
-                settings_bounds.0 + (SIDEBAR_SIZE - 14.) / 2.,
-                (sidebar_bottom() + settings_bounds.1) / 2.,
-                14.,
-                0.7,
-                0.,
-                0x555555,
-            );
-            c.liquid_glass(
-                settings_bounds.0,
-                settings_bounds.1,
-                settings_bounds.2,
-                settings_bounds.3,
+            let hit = (14., hit_y, SIDEBAR_SIZE, hit_h);
+            let hovered = self.figma_hover(hit);
+            let hover = c.hover_amount(key, hovered);
+            let selection = c.animate_value(key, 2, f32::from(page == self.page), motion::STATE);
+            let press = c.animate_value(key, 1, f32::from(self.pressed && hovered), motion::PRESS);
+            let dy = if animate { -hover + press * 1.5 } else { 0. };
+            let plate = (14., y + dy, SIDEBAR_SIZE, SIDEBAR_SIZE);
+            c.glass_panel(
+                plate,
                 11.,
-                None,
-                self.figma_hover(settings_bounds),
-                false,
+                motion::mix(
+                    motion::mix(0x242424, 0x515153, selection),
+                    0x666668,
+                    hover * 0.25,
+                ),
+                hover,
             );
-            c.icon_centered("settings-gear", settings_bounds, 24.);
-            self.figma_hit(settings_bounds, Action::Settings);
+            let marker_h = 14. * selection;
+            let accent = match page {
+                0 => render::wave_front_color(cover_wave_tints(track)[0]),
+                1 => FOCUS_ACCENT,
+                assistant::PAGE => 0xcbb6ff,
+                _ => ui::page_accent(page),
+            };
+            if marker_h > 0.05 {
+                c.rect(
+                    7.,
+                    plate.1 + (SIDEBAR_SIZE - marker_h) / 2.,
+                    2.,
+                    marker_h,
+                    1.,
+                    motion::mix(0xe9e9ec, accent, selection),
+                );
+            }
+            c.icon_centered_tinted(icon, plate, 24., motion::mix(0xffffff, accent, selection));
+            self.figma_hit(hit, Action::Page(page));
         }
+        c.pop_design_clip();
+        if max_scroll > 0. {
+            let track = bottom - SIDEBAR_TOP;
+            let thumb = (track * track / (track + max_scroll)).max(20.);
+            c.rect(56., SIDEBAR_TOP, 1., track, 0.5, 0x434343);
+            c.rect(
+                56.,
+                SIDEBAR_TOP + (track - thumb) * scroll / max_scroll,
+                1.,
+                thumb,
+                0.5,
+                0xb8b8b8,
+            );
+        }
+        let settings_bounds = (14., sidebar_settings_y(), SIDEBAR_SIZE, SIDEBAR_SIZE);
+        c.rect(
+            settings_bounds.0 + (SIDEBAR_SIZE - 14.) / 2.,
+            (sidebar_bottom() + settings_bounds.1) / 2.,
+            14.,
+            0.7,
+            0.,
+            0x555555,
+        );
+        c.liquid_glass(
+            settings_bounds.0,
+            settings_bounds.1,
+            settings_bounds.2,
+            settings_bounds.3,
+            11.,
+            None,
+            self.figma_hover(settings_bounds),
+            false,
+        );
+        c.icon_centered("settings-gear", settings_bounds, 24.);
+        self.figma_hit(settings_bounds, Action::Settings);
     }
     unsafe fn figma_music(
         &mut self,

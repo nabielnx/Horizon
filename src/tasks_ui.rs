@@ -343,83 +343,79 @@ impl Window {
         done: usize,
         total: usize,
     ) {
-        unsafe {
-            let x = bounds.x as f32;
-            let w = bounds.width as f32;
-            c.glass_panel(
-                (x, 64., w, bounds.height as f32),
-                13.,
-                render::TASK_PROGRESS_FILL,
-                0.6,
-            );
-            c.text(
-                i18n::tr("Progres"),
-                x + 12.,
-                76.,
-                w - 24.,
-                10.5,
-                false,
-                0x25492c,
-            );
-            let numerator = done.to_string();
-            let denominator = format!("/{}", total);
-            let measured = c.measure_text(&numerator, 40., true)
-                + c.measure_text(&denominator, 26., false)
-                + 2.;
-            let scale = ((w - 24.) / measured).min(1.);
-            let size = 40. * scale;
-            c.text(
-                &numerator,
-                x + 12.,
-                109. + (40. - size),
-                w - 24.,
-                size,
-                true,
-                0x102b18,
-            );
-            let num_w = c.measure_text(&numerator, size, true);
-            c.text(
-                &denominator,
-                x + 14. + num_w,
-                127. + (26. - 26. * scale),
-                w - 26. - num_w,
-                26. * scale,
-                false,
-                0x25492c,
-            );
-            let segments = total.clamp(1, 6);
-            let segment_w = (w - 24. - (segments - 1) as f32 * 4.) / segments as f32;
-            let portion = if total == 0 {
-                0.
-            } else {
-                done as f32 / total as f32
-            };
-            let portion = c.animate_value((x, 186., w, 4.), 4, portion, 0.3);
-            for i in 0..segments {
-                let xx = x + 12. + i as f32 * (segment_w + 4.);
-                c.rect(xx, 186., segment_w, 4., 2., 0x5bb570);
-                let fill = (portion * segments as f32 - i as f32).clamp(0., 1.);
-                if fill > 0. {
-                    c.rect(xx, 186., segment_w * fill, 4., 2., 0x135227);
-                }
+        let x = bounds.x as f32;
+        let w = bounds.width as f32;
+        c.glass_panel(
+            (x, 64., w, bounds.height as f32),
+            13.,
+            render::TASK_PROGRESS_FILL,
+            0.6,
+        );
+        c.text(
+            i18n::tr("Progres"),
+            x + 12.,
+            76.,
+            w - 24.,
+            10.5,
+            false,
+            0x25492c,
+        );
+        let numerator = done.to_string();
+        let denominator = format!("/{}", total);
+        let measured =
+            c.measure_text(&numerator, 40., true) + c.measure_text(&denominator, 26., false) + 2.;
+        let scale = ((w - 24.) / measured).min(1.);
+        let size = 40. * scale;
+        c.text(
+            &numerator,
+            x + 12.,
+            109. + (40. - size),
+            w - 24.,
+            size,
+            true,
+            0x102b18,
+        );
+        let num_w = c.measure_text(&numerator, size, true);
+        c.text(
+            &denominator,
+            x + 14. + num_w,
+            127. + (26. - 26. * scale),
+            w - 26. - num_w,
+            26. * scale,
+            false,
+            0x25492c,
+        );
+        let segments = total.clamp(1, 6);
+        let segment_w = (w - 24. - (segments - 1) as f32 * 4.) / segments as f32;
+        let portion = if total == 0 {
+            0.
+        } else {
+            done as f32 / total as f32
+        };
+        let portion = c.animate_value((x, 186., w, 4.), 4, portion, 0.3);
+        for i in 0..segments {
+            let xx = x + 12. + i as f32 * (segment_w + 4.);
+            c.rect(xx, 186., segment_w, 4., 2., 0x5bb570);
+            let fill = (portion * segments as f32 - i as f32).clamp(0., 1.);
+            if fill > 0. {
+                c.rect(xx, 186., segment_w * fill, 4., 2., 0x135227);
             }
-            let caption = if total == 0 {
-                i18n::tr("Belum ada").into()
-            } else if done == total {
-                i18n::tr("Semua selesai").into()
-            } else {
-                i18n::format!("{} tersisa", "{} remaining", total - done)
-            };
-            c.text(
-                &caption,
-                x + 12.,
-                198.,
-                w - 24.,
-                if w < 100. { 9. } else { 10.5 },
-                false,
-                0x25492c,
-            );
-        }
+        let caption = if total == 0 {
+            i18n::tr("Belum ada").into()
+        } else if done == total {
+            i18n::tr("Semua selesai").into()
+        } else {
+            i18n::format!("{} tersisa", "{} remaining", total - done)
+        };
+        c.text(
+            &caption,
+            x + 12.,
+            198.,
+            w - 24.,
+            if w < 100. { 9. } else { 10.5 },
+            false,
+            0x25492c,
+        );
     }
 
     pub(super) unsafe fn draw_compact_player(&mut self, c: &Canvas, state: &Shared) {
@@ -564,7 +560,7 @@ fn task_priority(priority: u8) -> (&'static str, u32) {
 pub(super) unsafe fn priority_label_size(c: &Canvas, width: i32) -> f32 {
     let measured = [i18n::tr("Penting"), i18n::tr("Sedang"), i18n::tr("Ringan")]
         .iter()
-        .map(|text| unsafe { c.measure_text(text, 9.5, false) })
+        .map(|text| c.measure_text(text, 9.5, false))
         .fold(0_f32, f32::max);
     9.5 * (((width - 38) as f32) / measured).min(1.)
 }

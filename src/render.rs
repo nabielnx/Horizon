@@ -284,7 +284,7 @@ impl Canvas {
         self.file_icons.borrow_mut().clear();
     }
     #[expect(dead_code, reason = "Legacy selected rect")]
-    pub unsafe fn selected_rect(&self, x: f32, y: f32, w: f32, h: f32) {
+    pub fn selected_rect(&self, x: f32, y: f32, w: f32, h: f32) {
         unsafe {
             if let Ok(stops) = self.target.CreateGradientStopCollection(
                 &[
@@ -323,7 +323,7 @@ impl Canvas {
         clippy::too_many_arguments,
         reason = "Liquid glass rendering requires positioning, dimensions, radius, semantic accents, and interaction states"
     )]
-    pub unsafe fn liquid_glass(
+    pub fn liquid_glass(
         &self,
         x: f32,
         y: f32,
@@ -517,7 +517,7 @@ impl Canvas {
         clippy::too_many_arguments,
         reason = "Material bounds and interaction state"
     )]
-    pub unsafe fn control_glass(
+    pub fn control_glass(
         &self,
         x: f32,
         y: f32,
@@ -528,58 +528,51 @@ impl Canvas {
         hover: bool,
         active: bool,
     ) -> f32 {
-        unsafe {
-            let bounds = (x, y, w, h);
-            let light = self.hover_amount(bounds, hover);
-            let press = self.animate_value(
-                bounds,
-                1,
-                f32::from(hover && self.interaction_pressed.get()),
-                crate::motion::PRESS,
+        let bounds = (x, y, w, h);
+        let light = self.hover_amount(bounds, hover);
+        let press = self.animate_value(
+            bounds,
+            1,
+            f32::from(hover && self.interaction_pressed.get()),
+            crate::motion::PRESS,
+        );
+        let selection = self.animate_value(bounds, 2, f32::from(active), crate::motion::STATE);
+        let offset = if self.glass_motion.get() {
+            -light + press * 2.
+        } else {
+            0.
+        };
+        let y = y + offset;
+        let tint = material_fill(accent);
+        let base = {
+            [16_u32, 8, 0]
+                .into_iter()
+                .map(|shift| {
+                    let lift = light * 13. + selection * 6. - press * 5.;
+                    ((((tint >> shift) & 255) as f32 + lift).min(255.) as u32) << shift
+                })
+                .sum()
+        };
+        self.rect(x, y, w, h, radius, base);
+        self.glass_edge(x, y, w, h, radius, light);
+        if selection > 0.001 {
+            // Keep the surface dark; a small opaque marker carries the page colour.
+            let marker_w = (w * 0.24).clamp(8., 18.) * selection;
+            self.rect(
+                x + (w - marker_w) / 2.,
+                y + h - 4.,
+                marker_w,
+                2.,
+                1.,
+                material_accent(accent),
             );
-            let selection = self.animate_value(bounds, 2, f32::from(active), crate::motion::STATE);
-            let offset = if self.glass_motion.get() {
-                -light + press * 2.
-            } else {
-                0.
-            };
-            let y = y + offset;
-            let tint = material_fill(accent);
-            let base = {
-                [16_u32, 8, 0]
-                    .into_iter()
-                    .map(|shift| {
-                        let lift = light * 13. + selection * 6. - press * 5.;
-                        ((((tint >> shift) & 255) as f32 + lift).min(255.) as u32) << shift
-                    })
-                    .sum()
-            };
-            self.rect(x, y, w, h, radius, base);
-            self.glass_edge(x, y, w, h, radius, light);
-            if selection > 0.001 {
-                // Keep the surface dark; a small opaque marker carries the page colour.
-                let marker_w = (w * 0.24).clamp(8., 18.) * selection;
-                self.rect(
-                    x + (w - marker_w) / 2.,
-                    y + h - 4.,
-                    marker_w,
-                    2.,
-                    1.,
-                    material_accent(accent),
-                );
-            }
-            offset
         }
+        offset
     }
-    pub unsafe fn glass_button(
-        &self,
-        bounds: (f32, f32, f32, f32),
-        radius: f32,
-        hovered: bool,
-    ) -> f32 {
-        unsafe { self.glass_content(bounds, radius, hovered, None, |_| {}) }
+    pub fn glass_button(&self, bounds: (f32, f32, f32, f32), radius: f32, hovered: bool) -> f32 {
+        self.glass_content(bounds, radius, hovered, None, |_| {})
     }
-    pub unsafe fn glass_content(
+    pub fn glass_content(
         &self,
         bounds: (f32, f32, f32, f32),
         radius: f32,
@@ -632,13 +625,7 @@ impl Canvas {
             dy
         }
     }
-    pub unsafe fn glass_panel(
-        &self,
-        bounds: (f32, f32, f32, f32),
-        radius: f32,
-        fill: u32,
-        hover: f32,
-    ) {
+    pub fn glass_panel(&self, bounds: (f32, f32, f32, f32), radius: f32, fill: u32, hover: f32) {
         unsafe {
             self.rect(bounds.0, bounds.1, bounds.2, bounds.3, radius, fill);
             self.glass_finish(bounds, radius, hover);
@@ -703,7 +690,7 @@ impl Canvas {
             self.glass_edge(x, y, w, h, radius, hover);
         }
     }
-    pub unsafe fn glass_edge(&self, x: f32, y: f32, w: f32, h: f32, radius: f32, hover: f32) {
+    pub fn glass_edge(&self, x: f32, y: f32, w: f32, h: f32, radius: f32, hover: f32) {
         unsafe {
             // One contour, with a stronger upper reflection fading toward the
             // lower edge. Hover changes light, never the corner geometry.
@@ -813,7 +800,7 @@ impl Canvas {
             self.target.PopAxisAlignedClip();
         }
     }
-    pub unsafe fn clip_scroll(&self, x: f32, y: f32, w: f32, h: f32, scroll: f32) {
+    pub fn clip_scroll(&self, x: f32, y: f32, w: f32, h: f32, scroll: f32) {
         unsafe {
             self.target
                 .PushAxisAlignedClip(&rect(x, y, w, h), D2D1_ANTIALIAS_MODE_ALIASED);
@@ -825,7 +812,7 @@ impl Canvas {
             });
         }
     }
-    pub unsafe fn end_clip(&self) {
+    pub fn end_clip(&self) {
         unsafe {
             self.target.SetTransform(&Matrix3x2 {
                 M11: 1.,
@@ -835,18 +822,14 @@ impl Canvas {
             self.target.PopAxisAlignedClip();
         }
     }
-    pub unsafe fn begin_palette(&self, colors: [u32; 3]) {
+    pub fn begin_palette(&self, colors: [u32; 3]) {
         unsafe {
             self.target.BeginDraw();
             self.target.Clear(Some(&color(0x17191c)));
             self.fill_palette(colors, self.height);
         }
     }
-    pub unsafe fn begin_shell_palette(
-        &self,
-        colors: [u32; 3],
-        outline: ShellOutline,
-    ) -> Result<()> {
+    pub fn begin_shell_palette(&self, colors: [u32; 3], outline: ShellOutline) -> Result<()> {
         unsafe {
             let mut cache = self.shell_mask.borrow_mut();
             if cache.as_ref().is_none_or(|(key, _)| *key != outline) {
@@ -943,7 +926,7 @@ impl Canvas {
             }
         }
     }
-    pub unsafe fn ambient_glow(&self, width: f32, height: f32, offset: f32, c1: u32, c2: u32) {
+    pub fn ambient_glow(&self, width: f32, height: f32, offset: f32, c1: u32, c2: u32) {
         unsafe {
             if let Ok(stops) = self.target.CreateGradientStopCollection(
                 &[
@@ -1005,12 +988,10 @@ impl Canvas {
             }
         }
     }
-    pub unsafe fn design_glow(&self, height: f32, tone: u32) {
-        unsafe {
-            self.design_glow_at((0., 0., 591., height), tone);
-        }
+    pub fn design_glow(&self, height: f32, tone: u32) {
+        self.design_glow_at((0., 0., 591., height), tone);
     }
-    pub unsafe fn design_glow_at(&self, bounds: (f32, f32, f32, f32), tone: u32) {
+    pub fn design_glow_at(&self, bounds: (f32, f32, f32, f32), tone: u32) {
         unsafe {
             let (x, y, width, height) = bounds;
             let mut rgb = color(tone);
@@ -1072,7 +1053,7 @@ impl Canvas {
             }
         }
     }
-    pub unsafe fn lyric_glow(
+    pub fn lyric_glow(
         &self,
         bounds: (f32, f32, f32, f32),
         palette: [u32; 3],
@@ -1161,10 +1142,10 @@ impl Canvas {
             }
         }
     }
-    pub unsafe fn cover(&self, key: &str, bytes: &[u8], x: f32, y: f32, size: f32) -> Result<()> {
-        unsafe { self.cover_rect(key, bytes, (x, y, size, size), 10.) }
+    pub fn cover(&self, key: &str, bytes: &[u8], x: f32, y: f32, size: f32) -> Result<()> {
+        self.cover_rect(key, bytes, (x, y, size, size), 10.)
     }
-    pub unsafe fn cover_rect(
+    pub fn cover_rect(
         &self,
         key: &str,
         bytes: &[u8],
@@ -1234,7 +1215,7 @@ impl Canvas {
             )
         }
     }
-    pub unsafe fn attachment_thumbnail(
+    pub fn attachment_thumbnail(
         &self,
         key: &str,
         bytes: &[u8],
@@ -1262,7 +1243,7 @@ impl Canvas {
             Ok(())
         }
     }
-    pub unsafe fn file_icon(
+    pub fn file_icon(
         &self,
         path: &str,
         image: &crate::artwork::PreviewImage,
@@ -1291,7 +1272,7 @@ impl Canvas {
         }
     }
     #[allow(clippy::too_many_arguments)]
-    pub unsafe fn image_preview(
+    pub fn image_preview(
         &self,
         key: &str,
         image: &crate::artwork::PreviewImage,
@@ -1343,15 +1324,7 @@ impl Canvas {
             Ok(())
         }
     }
-    pub unsafe fn wave(
-        &self,
-        x: f32,
-        y: f32,
-        width: f32,
-        fraction: f32,
-        seconds: f64,
-        moving: bool,
-    ) {
+    pub fn wave(&self, x: f32, y: f32, width: f32, fraction: f32, seconds: f64, moving: bool) {
         unsafe {
             let inset = 7.;
             let length = (width - inset * 2.).max(0.);
@@ -1407,20 +1380,10 @@ impl Canvas {
             self.rect(x + inset + end - 6., base - 3.5, 12., 12., 6., 0xe7edf2);
         }
     }
-    pub unsafe fn mini_wave(
-        &self,
-        x: f32,
-        y: f32,
-        width: f32,
-        fraction: f32,
-        seconds: f64,
-        moving: bool,
-    ) {
-        unsafe {
-            self.mini_wave_tinted((x, y, width, 4.2), fraction, seconds, moving, None, 2.5);
-        }
+    pub fn mini_wave(&self, x: f32, y: f32, width: f32, fraction: f32, seconds: f64, moving: bool) {
+        self.mini_wave_tinted((x, y, width, 4.2), fraction, seconds, moving, None, 2.5);
     }
-    pub unsafe fn mini_wave_tinted(
+    pub fn mini_wave_tinted(
         &self,
         bounds: (f32, f32, f32, f32),
         fraction: f32,
@@ -1621,7 +1584,7 @@ impl Canvas {
         }
     }
     #[allow(clippy::too_many_arguments)]
-    pub unsafe fn water_bottle(
+    pub fn water_bottle(
         &self,
         x: f32,
         y: f32,
@@ -2086,7 +2049,7 @@ impl Canvas {
             result
         }
     }
-    pub unsafe fn rect(&self, x: f32, y: f32, w: f32, h: f32, r: f32, c: u32) {
+    pub fn rect(&self, x: f32, y: f32, w: f32, h: f32, r: f32, c: u32) {
         unsafe {
             if let Ok(b) = self.brush(c) {
                 self.target.FillRoundedRectangle(
@@ -2100,7 +2063,7 @@ impl Canvas {
             }
         }
     }
-    pub unsafe fn outline(&self, x: f32, y: f32, w: f32, h: f32, r: f32, c: u32) {
+    pub fn outline(&self, x: f32, y: f32, w: f32, h: f32, r: f32, c: u32) {
         unsafe {
             if let Ok(b) = self.brush(c) {
                 self.target.DrawRoundedRectangle(
@@ -2116,7 +2079,7 @@ impl Canvas {
             }
         }
     }
-    pub unsafe fn line(&self, a: (f32, f32), b: (f32, f32), weight: f32, c: u32) {
+    pub fn line(&self, a: (f32, f32), b: (f32, f32), weight: f32, c: u32) {
         unsafe {
             if let Ok(brush) = self.brush(c) {
                 self.target.DrawLine(
@@ -2129,7 +2092,7 @@ impl Canvas {
             }
         }
     }
-    pub(super) unsafe fn polyline(&self, points: &[(f32, f32)], weight: f32, c: u32) -> Result<()> {
+    pub(super) fn polyline(&self, points: &[(f32, f32)], weight: f32, c: u32) -> Result<()> {
         if let Some((&(x, y), rest)) = points.split_first()
             && !rest.is_empty()
         {
@@ -2148,7 +2111,7 @@ impl Canvas {
         }
         Ok(())
     }
-    pub unsafe fn ellipse(&self, x: f32, y: f32, w: f32, h: f32, c: u32) {
+    pub fn ellipse(&self, x: f32, y: f32, w: f32, h: f32, c: u32) {
         unsafe {
             if let Ok(brush) = self.brush(c) {
                 self.target.FillEllipse(
@@ -2165,7 +2128,7 @@ impl Canvas {
             }
         }
     }
-    pub unsafe fn calendar_marker(&self, x: f32, y: f32, selected: bool, today: bool, hover: f32) {
+    pub fn calendar_marker(&self, x: f32, y: f32, selected: bool, today: bool, hover: f32) {
         unsafe {
             if !selected && !today && hover < 0.001 {
                 return;
@@ -2241,7 +2204,7 @@ impl Canvas {
             }
         }
     }
-    pub unsafe fn polygon(&self, points: &[(f32, f32)], c: u32) {
+    pub fn polygon(&self, points: &[(f32, f32)], c: u32) {
         unsafe {
             if points.len() < 3 {
                 return;
@@ -2268,7 +2231,7 @@ impl Canvas {
             }
         }
     }
-    pub unsafe fn presence_eyes(&self, b: (f32, f32, f32, f32), pose: crate::mascot::EyePose) {
+    pub fn presence_eyes(&self, b: (f32, f32, f32, f32), pose: crate::mascot::EyePose) {
         unsafe {
             let slit = EYE_SLIT.with(|cell| -> Result<ID2D1Geometry> {
                 if let Some(geometry) = cell.get() {
@@ -2385,10 +2348,10 @@ impl Canvas {
         clippy::too_many_arguments,
         reason = "Drawing text includes its bounds and typography"
     )]
-    pub unsafe fn text(&self, text: &str, x: f32, y: f32, w: f32, size: f32, bold: bool, c: u32) {
+    pub fn text(&self, text: &str, x: f32, y: f32, w: f32, size: f32, bold: bool, c: u32) {
         unsafe { self.label(text, x, y, w, size, bold, c, 0) }
     }
-    pub unsafe fn design_asset(
+    pub fn design_asset(
         &self,
         name: &'static str,
         bytes: &[u8],
@@ -2446,15 +2409,13 @@ impl Canvas {
             Ok(())
         }
     }
-    pub unsafe fn design_scale(&self, scale: f32) {
-        unsafe {
-            self.design_transform(scale, 0.);
-        }
+    pub fn design_scale(&self, scale: f32) {
+        self.design_transform(scale, 0.);
     }
-    pub unsafe fn design_transform(&self, scale: f32, offset: f32) {
-        unsafe { self.design_transform_y(scale, offset, 0.) }
+    pub fn design_transform(&self, scale: f32, offset: f32) {
+        self.design_transform_y(scale, offset, 0.)
     }
-    pub unsafe fn design_transform_y(&self, scale: f32, offset: f32, y: f32) {
+    pub fn design_transform_y(&self, scale: f32, offset: f32, y: f32) {
         unsafe {
             self.target.SetTransform(&Matrix3x2 {
                 M11: scale,
@@ -2509,12 +2470,7 @@ impl Canvas {
             Ok(f)
         }
     }
-    pub unsafe fn design_measure(
-        &self,
-        text: &str,
-        width: f32,
-        style: (f32, u16, u8),
-    ) -> (f32, f32) {
+    pub fn design_measure(&self, text: &str, width: f32, style: (f32, u16, u8)) -> (f32, f32) {
         unsafe {
             let wk = (width * 10.).round() as u16;
             let sk = (style.0 * 10.).round() as u16;
@@ -2557,18 +2513,18 @@ impl Canvas {
             measured
         }
     }
-    pub unsafe fn push_design_clip(&self, b: (f32, f32, f32, f32)) {
+    pub fn push_design_clip(&self, b: (f32, f32, f32, f32)) {
         unsafe {
             self.target
                 .PushAxisAlignedClip(&rect(b.0, b.1, b.2, b.3), D2D1_ANTIALIAS_MODE_PER_PRIMITIVE);
         }
     }
-    pub unsafe fn pop_design_clip(&self) {
+    pub fn pop_design_clip(&self) {
         unsafe {
             self.target.PopAxisAlignedClip();
         }
     }
-    pub unsafe fn push_design_opacity(&self, b: (f32, f32, f32, f32), opacity: f32) {
+    pub fn push_design_opacity(&self, b: (f32, f32, f32, f32), opacity: f32) {
         let parameters = D2D1_LAYER_PARAMETERS {
             contentBounds: rect(b.0, b.1, b.2, b.3),
             maskTransform: Matrix3x2 {
@@ -2581,10 +2537,10 @@ impl Canvas {
         };
         unsafe { self.target.PushLayer(&parameters, None) };
     }
-    pub unsafe fn pop_design_opacity(&self) {
+    pub fn pop_design_opacity(&self) {
         unsafe { self.target.PopLayer() };
     }
-    pub unsafe fn design_karaoke(
+    pub fn design_karaoke(
         &self,
         line: &crate::lyrics::Line,
         timing: (f64, f64),
@@ -2727,7 +2683,7 @@ impl Canvas {
             self.pop_design_clip();
         }
     }
-    pub unsafe fn design_text(
+    pub fn design_text(
         &self,
         text: &str,
         b: (f32, f32, f32, f32),
@@ -2747,17 +2703,10 @@ impl Canvas {
             }
         }
     }
-    pub unsafe fn design_glass_clock(&self, text: &str, bounds: (f32, f32, f32, f32)) {
-        unsafe {
-            self.design_glass_clock_sized(text, bounds, 36.);
-        }
+    pub fn design_glass_clock(&self, text: &str, bounds: (f32, f32, f32, f32)) {
+        self.design_glass_clock_sized(text, bounds, 36.);
     }
-    pub unsafe fn design_glass_clock_sized(
-        &self,
-        text: &str,
-        bounds: (f32, f32, f32, f32),
-        size: f32,
-    ) {
+    pub fn design_glass_clock_sized(&self, text: &str, bounds: (f32, f32, f32, f32), size: f32) {
         unsafe {
             let Ok(format) = self.design_format((size, 600, 0)) else {
                 return;
@@ -2828,13 +2777,7 @@ impl Canvas {
             }
         }
     }
-    pub unsafe fn liquid_level(
-        &self,
-        b: (f32, f32, f32, f32),
-        fraction: f32,
-        seconds: f32,
-        ink: u32,
-    ) {
+    pub fn liquid_level(&self, b: (f32, f32, f32, f32), fraction: f32, seconds: f32, ink: u32) {
         unsafe {
             let (x, y, w, h) = b;
             let mask: ID2D1Geometry = match factory()
@@ -2885,10 +2828,10 @@ impl Canvas {
         clippy::too_many_arguments,
         reason = "Drawing text includes its bounds and typography"
     )]
-    pub unsafe fn center(&self, text: &str, x: f32, y: f32, w: f32, size: f32, bold: bool, c: u32) {
+    pub fn center(&self, text: &str, x: f32, y: f32, w: f32, size: f32, bold: bool, c: u32) {
         unsafe { self.label(text, x, y, w, size, bold, c, 1) }
     }
-    pub unsafe fn measure_text(&self, text: &str, size: f32, bold: bool) -> f32 {
+    pub fn measure_text(&self, text: &str, size: f32, bold: bool) -> f32 {
         unsafe {
             let key = ((size * 10.) as u16, bold, 2);
             let mut formats = self.formats.borrow_mut();
@@ -2930,7 +2873,7 @@ impl Canvas {
         clippy::too_many_arguments,
         reason = "Drawing marquee text includes bounds, typography and animation phase"
     )]
-    pub unsafe fn marquee(
+    pub fn marquee(
         &self,
         text: &str,
         x: f32,
@@ -3014,7 +2957,7 @@ impl Canvas {
         clippy::too_many_arguments,
         reason = "Drawing marquee text includes bounds, typography and animation phase"
     )]
-    pub unsafe fn marquee_left(
+    pub fn marquee_left(
         &self,
         text: &str,
         x: f32,
@@ -3098,7 +3041,7 @@ impl Canvas {
         clippy::too_many_arguments,
         reason = "Drawing lyric scroll text includes bounds, typography and progress"
     )]
-    pub unsafe fn lyric_scroll(
+    pub fn lyric_scroll(
         &self,
         text: &str,
         x: f32,
@@ -3228,15 +3171,7 @@ impl Canvas {
             self.target.PopAxisAlignedClip();
         }
     }
-    pub unsafe fn draw_contour(
-        &self,
-        width: f32,
-        height: f32,
-        p: f32,
-        radius: f32,
-        offset: f32,
-        c: u32,
-    ) {
+    pub fn draw_contour(&self, width: f32, height: f32, p: f32, radius: f32, offset: f32, c: u32) {
         unsafe {
             let pts = crate::layout::contour(width, height, p, radius);
             if pts.len() < 3 {
@@ -3332,7 +3267,7 @@ impl Canvas {
             }
         }
     }
-    pub unsafe fn icon(&self, name: &'static str, x: f32, y: f32, size: f32, _c: u32) {
+    pub fn icon(&self, name: &'static str, x: f32, y: f32, size: f32, _c: u32) {
         unsafe { self.draw_icon(name, x, y, size, 0xffffff) }
     }
     unsafe fn draw_icon(&self, name: &'static str, x: f32, y: f32, size: f32, ink: u32) {
@@ -3382,15 +3317,10 @@ impl Canvas {
             }
         }
     }
-    pub unsafe fn icon_centered(
-        &self,
-        name: &'static str,
-        bounds: (f32, f32, f32, f32),
-        size: f32,
-    ) {
-        unsafe { self.icon_centered_tinted(name, bounds, size, 0xffffff) }
+    pub fn icon_centered(&self, name: &'static str, bounds: (f32, f32, f32, f32), size: f32) {
+        self.icon_centered_tinted(name, bounds, size, 0xffffff)
     }
-    pub unsafe fn icon_centered_tinted(
+    pub fn icon_centered_tinted(
         &self,
         name: &'static str,
         bounds: (f32, f32, f32, f32),
@@ -3420,14 +3350,12 @@ impl Canvas {
             }
         }
     }
-    pub unsafe fn icon_filled(&self, name: &'static str, x: f32, y: f32, size: f32, color: u32) {
-        unsafe {
-            let actual_name = match name {
-                "heart" => "heart-fill",
-                other => other,
-            };
-            self.icon(actual_name, x, y, size, color);
-        }
+    pub fn icon_filled(&self, name: &'static str, x: f32, y: f32, size: f32, color: u32) {
+        let actual_name = match name {
+            "heart" => "heart-fill",
+            other => other,
+        };
+        self.icon(actual_name, x, y, size, color);
     }
     pub unsafe fn save_bmp(&self, path: &Path) -> Result<()> {
         unsafe {

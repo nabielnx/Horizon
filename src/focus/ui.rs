@@ -165,44 +165,42 @@ impl Window {
         label: &str,
         kind: Control,
     ) {
-        unsafe {
-            let hover = b.contains(self.pointer.0, self.pointer.1);
-            let x = b.x as f32;
-            let y = b.y as f32;
-            let w = b.width as f32;
-            let h = b.height as f32;
-            let offset = c.control_glass(
-                x,
-                y,
-                w,
-                h,
-                8.,
-                None,
-                hover,
-                matches!(kind, Control::Primary | Control::Preset(true)),
+        let hover = b.contains(self.pointer.0, self.pointer.1);
+        let x = b.x as f32;
+        let y = b.y as f32;
+        let w = b.width as f32;
+        let h = b.height as f32;
+        let offset = c.control_glass(
+            x,
+            y,
+            w,
+            h,
+            8.,
+            None,
+            hover,
+            matches!(kind, Control::Primary | Control::Preset(true)),
+        );
+        let y = y + offset;
+        let ink = 0xffffff;
+        if matches!(kind, Control::Reset) {
+            c.icon(
+                "rotate-ccw",
+                x + (w - 14.) / 2.,
+                y + (h - 14.) / 2.,
+                14.,
+                ink,
             );
-            let y = y + offset;
-            let ink = 0xffffff;
-            if matches!(kind, Control::Reset) {
-                c.icon(
-                    "rotate-ccw",
-                    x + (w - 14.) / 2.,
-                    y + (h - 14.) / 2.,
-                    14.,
-                    ink,
-                );
-            } else {
-                c.center(
-                    label,
-                    x,
-                    y + (h - 15.) / 2.,
-                    w,
-                    if h < 30. { 9.5 } else { 11. },
-                    true,
-                    ink,
-                );
-            }
-            self.hit(b.x, b.y, b.width, b.height, action);
+        } else {
+            c.center(
+                label,
+                x,
+                y + (h - 15.) / 2.,
+                w,
+                if h < 30. { 9.5 } else { 11. },
+                true,
+                ink,
+            );
         }
+        self.hit(b.x, b.y, b.width, b.height, action);
     }
 }

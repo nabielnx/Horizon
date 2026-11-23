@@ -225,528 +225,526 @@ impl Window {
         }
     }
     pub(super) unsafe fn draw_calendar(&mut self, c: &Canvas, state: &Shared) {
-        unsafe {
-            let s = &state.data.settings;
-            let x = 70.;
-            let width = (s.width - 88) as f32;
-            let viewport = panel_height(s) as f32 - 34.;
-            c.clip_scroll(
-                62.,
-                22.,
-                (s.width - 63) as f32,
-                viewport,
-                self.calendar.scroll,
-            );
-            let grid_w = 238.0;
-            let narrow = width < 434.;
-            let month_name = i18n::tr(MONTHS[self.calendar.month.month0() as usize]);
-            let month_title = format!("{} {}", month_name, self.calendar.month.year());
-            let month_size = if c.measure_text(&month_title, 15., true) > 114. {
-                12.5
-            } else {
-                15.
-            };
-            c.text(&month_title, x, 29., 114., month_size, true, INK);
-            for (label, icon, xx, ww, a) in [
-                ("", "chevron-left", x + 116., 24., Action::Month(-1)),
-                (i18n::tr("Hari ini"), "", x + 144., 66., Action::Today),
-                ("", "chevron-right", x + 214., 24., Action::Month(1)),
-            ] {
-                let sy = 26. - self.calendar.scroll;
-                let hover = self.pointer.0 >= xx as i32
-                    && self.pointer.0 < (xx + ww) as i32
-                    && self.pointer.1 >= sy as i32
-                    && self.pointer.1 < (sy + 24.) as i32;
-                let offset = c.control_glass(xx, 26., ww, 24., 6., Some(0x818cf8), hover, false);
-                if icon.is_empty() {
-                    c.center(
-                        label,
-                        xx,
-                        31. + offset,
-                        ww,
-                        10.5,
-                        true,
-                        if hover { 0xffffff } else { 0xa5b4fc },
-                    );
-                } else {
-                    c.icon(
-                        icon,
-                        xx + 5.,
-                        31. + offset,
-                        14.,
-                        if hover { 0xffffff } else { 0xa5b4fc },
-                    );
-                }
-                self.calendar_hit(xx, 26., ww, 24., a);
-            }
-            let cell_w = grid_w / 7.;
-            for (i, day) in DAYS_SHORT.iter().enumerate() {
-                let color = if i >= 5 { 0x8b97a5 } else { 0x55606d };
+        let s = &state.data.settings;
+        let x = 70.;
+        let width = (s.width - 88) as f32;
+        let viewport = panel_height(s) as f32 - 34.;
+        c.clip_scroll(
+            62.,
+            22.,
+            (s.width - 63) as f32,
+            viewport,
+            self.calendar.scroll,
+        );
+        let grid_w = 238.0;
+        let narrow = width < 434.;
+        let month_name = i18n::tr(MONTHS[self.calendar.month.month0() as usize]);
+        let month_title = format!("{} {}", month_name, self.calendar.month.year());
+        let month_size = if c.measure_text(&month_title, 15., true) > 114. {
+            12.5
+        } else {
+            15.
+        };
+        c.text(&month_title, x, 29., 114., month_size, true, INK);
+        for (label, icon, xx, ww, a) in [
+            ("", "chevron-left", x + 116., 24., Action::Month(-1)),
+            (i18n::tr("Hari ini"), "", x + 144., 66., Action::Today),
+            ("", "chevron-right", x + 214., 24., Action::Month(1)),
+        ] {
+            let sy = 26. - self.calendar.scroll;
+            let hover = self.pointer.0 >= xx as i32
+                && self.pointer.0 < (xx + ww) as i32
+                && self.pointer.1 >= sy as i32
+                && self.pointer.1 < (sy + 24.) as i32;
+            let offset = c.control_glass(xx, 26., ww, 24., 6., Some(0x818cf8), hover, false);
+            if icon.is_empty() {
                 c.center(
-                    i18n::tr(day),
-                    x + i as f32 * cell_w,
-                    55.,
-                    cell_w,
-                    10.,
-                    false,
-                    color,
-                );
-            }
-            for (i, date) in self.calendar.days().into_iter().enumerate() {
-                let col = i % 7;
-                let row = i / 7;
-                let xx = x + col as f32 * cell_w;
-                let yy = 70. + row as f32 * 22.;
-                let cell_h = 22.;
-                let selected = date == self.calendar.selected;
-                let today = date == Local::now().date_naive();
-                let outside = date.month() != self.calendar.month.month();
-                let box_x = xx + 2.;
-                let box_y = yy + 1.;
-                let box_w = cell_w - 4.;
-                let box_h = cell_h - 2.;
-                let hover = self.pointer.0 >= xx as i32
-                    && self.pointer.0 < (xx + cell_w) as i32
-                    && self.pointer.1 >= (yy - self.calendar.scroll) as i32
-                    && self.pointer.1 < (yy + cell_h - self.calendar.scroll) as i32;
-                let bounds = (box_x, box_y, box_w, box_h);
-                let light = c.hover_amount(bounds, hover);
-                let selection = c.animate_value(bounds, 2, f32::from(selected), motion::STATE);
-                if selection > 0.001 {
-                    c.rect(
-                        box_x,
-                        box_y,
-                        box_w,
-                        box_h,
-                        6.,
-                        motion::mix(0x181b24, 0x6352b0, selection),
-                    );
-                    c.outline(
-                        box_x,
-                        box_y,
-                        box_w,
-                        box_h,
-                        6.,
-                        motion::mix(0x2b2f3c, 0xada0eb, selection),
-                    );
-                } else if light > 0.001 {
-                    c.rect(
-                        box_x,
-                        box_y,
-                        box_w,
-                        box_h,
-                        6.,
-                        motion::mix(0x11131a, 0x312b46, light),
-                    );
-                }
-                if today && !selected {
-                    c.outline(box_x, box_y, box_w, box_h, 6., 0x818cf8);
-                }
-                if today {
-                    c.rect(
-                        xx + cell_w / 2. - 3.,
-                        yy + 17.5,
-                        6.,
-                        1.5,
-                        0.75,
-                        if selected { 0xffffff } else { 0xa5b4fc },
-                    );
-                }
-                let ink = if selected {
-                    0xffffff
-                } else if today {
-                    0xa5b4fc
-                } else if outside {
-                    0x38414a
-                } else if col >= 5 {
-                    0x9aa8b8
-                } else {
-                    0xcdd6df
-                };
-                c.center(
-                    &date.day().to_string(),
+                    label,
                     xx,
-                    yy + 3.5,
-                    cell_w,
+                    31. + offset,
+                    ww,
                     10.5,
-                    selected,
-                    ink,
+                    true,
+                    if hover { 0xffffff } else { 0xa5b4fc },
                 );
-                if state.data.events.iter().any(|e| {
-                    Local
-                        .timestamp_opt(e.at, 0)
-                        .single()
-                        .is_some_and(|d| d.date_naive() == date)
-                }) {
-                    c.ellipse(xx + cell_w - 9., yy + 3., 3., 3., 0xffffff);
-                }
-                self.calendar_hit(
-                    xx,
-                    yy,
-                    cell_w,
-                    cell_h,
-                    Action::Date(date.num_days_from_ce()),
-                );
-            }
-
-            let div_x = x + grid_w + 8.;
-            if !narrow {
-                c.rect(div_x, 26., 1., 176., 0., 0x1b1f26);
             } else {
-                c.control_glass(x, 205., width, 22., 6., Some(0x818cf8), false, false);
-                c.center(i18n::tr("Agenda ↓"), x, 209., width, 10., true, 0xa5b4fc);
-                self.calendar_hit(x, 205., width, 22., Action::CalendarAgenda);
+                c.icon(
+                    icon,
+                    xx + 5.,
+                    31. + offset,
+                    14.,
+                    if hover { 0xffffff } else { 0xa5b4fc },
+                );
             }
-
-            let right_x = if narrow { x } else { x + grid_w + 16. };
-            let right_w = if narrow { width } else { width - grid_w - 16. };
-            let card_y = if narrow { 232. } else { 26. };
-            let card_h = 176.;
-            c.rect(right_x, card_y, right_w, card_h, 9., 0x1a1824);
-            c.outline(right_x, card_y, right_w, card_h, 9., 0x1e232b);
-            c.rect(
-                right_x + 8.,
-                card_y + 1.,
-                right_w - 16.,
-                1.,
-                0.5,
-                0x18ffffff,
+            self.calendar_hit(xx, 26., ww, 24., a);
+        }
+        let cell_w = grid_w / 7.;
+        for (i, day) in DAYS_SHORT.iter().enumerate() {
+            let color = if i >= 5 { 0x8b97a5 } else { 0x55606d };
+            c.center(
+                i18n::tr(day),
+                x + i as f32 * cell_w,
+                55.,
+                cell_w,
+                10.,
+                false,
+                color,
             );
+        }
+        for (i, date) in self.calendar.days().into_iter().enumerate() {
+            let col = i % 7;
+            let row = i / 7;
+            let xx = x + col as f32 * cell_w;
+            let yy = 70. + row as f32 * 22.;
+            let cell_h = 22.;
+            let selected = date == self.calendar.selected;
+            let today = date == Local::now().date_naive();
+            let outside = date.month() != self.calendar.month.month();
+            let box_x = xx + 2.;
+            let box_y = yy + 1.;
+            let box_w = cell_w - 4.;
+            let box_h = cell_h - 2.;
+            let hover = self.pointer.0 >= xx as i32
+                && self.pointer.0 < (xx + cell_w) as i32
+                && self.pointer.1 >= (yy - self.calendar.scroll) as i32
+                && self.pointer.1 < (yy + cell_h - self.calendar.scroll) as i32;
+            let bounds = (box_x, box_y, box_w, box_h);
+            let light = c.hover_amount(bounds, hover);
+            let selection = c.animate_value(bounds, 2, f32::from(selected), motion::STATE);
+            if selection > 0.001 {
+                c.rect(
+                    box_x,
+                    box_y,
+                    box_w,
+                    box_h,
+                    6.,
+                    motion::mix(0x181b24, 0x6352b0, selection),
+                );
+                c.outline(
+                    box_x,
+                    box_y,
+                    box_w,
+                    box_h,
+                    6.,
+                    motion::mix(0x2b2f3c, 0xada0eb, selection),
+                );
+            } else if light > 0.001 {
+                c.rect(
+                    box_x,
+                    box_y,
+                    box_w,
+                    box_h,
+                    6.,
+                    motion::mix(0x11131a, 0x312b46, light),
+                );
+            }
+            if today && !selected {
+                c.outline(box_x, box_y, box_w, box_h, 6., 0x818cf8);
+            }
+            if today {
+                c.rect(
+                    xx + cell_w / 2. - 3.,
+                    yy + 17.5,
+                    6.,
+                    1.5,
+                    0.75,
+                    if selected { 0xffffff } else { 0xa5b4fc },
+                );
+            }
+            let ink = if selected {
+                0xffffff
+            } else if today {
+                0xa5b4fc
+            } else if outside {
+                0x38414a
+            } else if col >= 5 {
+                0x9aa8b8
+            } else {
+                0xcdd6df
+            };
+            c.center(
+                &date.day().to_string(),
+                xx,
+                yy + 3.5,
+                cell_w,
+                10.5,
+                selected,
+                ink,
+            );
+            if state.data.events.iter().any(|e| {
+                Local
+                    .timestamp_opt(e.at, 0)
+                    .single()
+                    .is_some_and(|d| d.date_naive() == date)
+            }) {
+                c.ellipse(xx + cell_w - 9., yy + 3., 3., 3., 0xffffff);
+            }
+            self.calendar_hit(
+                xx,
+                yy,
+                cell_w,
+                cell_h,
+                Action::Date(date.num_days_from_ce()),
+            );
+        }
 
-            let sel = self.calendar.selected;
-            let weekday_name = i18n::tr(DAYS_SHORT[sel.weekday().num_days_from_monday() as usize]);
-            let month_short = i18n::tr(MONTHS_SHORT[sel.month0() as usize]);
-            let date_label = format!("{}, {} {}", weekday_name, sel.day(), month_short);
+        let div_x = x + grid_w + 8.;
+        if !narrow {
+            c.rect(div_x, 26., 1., 176., 0., 0x1b1f26);
+        } else {
+            c.control_glass(x, 205., width, 22., 6., Some(0x818cf8), false, false);
+            c.center(i18n::tr("Agenda ↓"), x, 209., width, 10., true, 0xa5b4fc);
+            self.calendar_hit(x, 205., width, 22., Action::CalendarAgenda);
+        }
+
+        let right_x = if narrow { x } else { x + grid_w + 16. };
+        let right_w = if narrow { width } else { width - grid_w - 16. };
+        let card_y = if narrow { 232. } else { 26. };
+        let card_h = 176.;
+        c.rect(right_x, card_y, right_w, card_h, 9., 0x1a1824);
+        c.outline(right_x, card_y, right_w, card_h, 9., 0x1e232b);
+        c.rect(
+            right_x + 8.,
+            card_y + 1.,
+            right_w - 16.,
+            1.,
+            0.5,
+            0x18ffffff,
+        );
+
+        let sel = self.calendar.selected;
+        let weekday_name = i18n::tr(DAYS_SHORT[sel.weekday().num_days_from_monday() as usize]);
+        let month_short = i18n::tr(MONTHS_SHORT[sel.month0() as usize]);
+        let date_label = format!("{}, {} {}", weekday_name, sel.day(), month_short);
+        c.text(
+            &date_label,
+            right_x + 12.,
+            card_y + 10.,
+            right_w - 74.,
+            12.,
+            true,
+            0xffffff,
+        );
+
+        let btn_w = 56.;
+        let btn_h = 22.;
+        let btn_x = right_x + right_w - btn_w - 8.;
+        let btn_y = card_y + 7.;
+        let sy = btn_y - self.calendar.scroll;
+        let hover = self.pointer.0 >= btn_x as i32
+            && self.pointer.0 < (btn_x + btn_w) as i32
+            && self.pointer.1 >= sy as i32
+            && self.pointer.1 < (sy + btn_h) as i32;
+        c.control_glass(
+            btn_x,
+            btn_y,
+            btn_w,
+            btn_h,
+            6.,
+            Some(0x818cf8),
+            hover,
+            self.calendar.form,
+        );
+        c.center(
+            i18n::tr("+ Acara"),
+            btn_x,
+            btn_y + 4.5,
+            btn_w,
+            9.5,
+            true,
+            if self.calendar.form || hover {
+                0xffffff
+            } else {
+                0xa5b4fc
+            },
+        );
+        self.calendar_hit(btn_x, btn_y, btn_w, btn_h, Action::EventForm);
+
+        c.rect(right_x + 8., card_y + 35., right_w - 16., 1., 0., 0x1a1e25);
+
+        let mut events: Vec<_> = state
+            .data
+            .events
+            .iter()
+            .enumerate()
+            .filter(|(_, e)| {
+                Local
+                    .timestamp_opt(e.at, 0)
+                    .single()
+                    .is_some_and(|d| d.date_naive() == self.calendar.selected)
+            })
+            .collect();
+        events.sort_by_key(|(_, e)| e.at);
+
+        self.calendar.agenda_offset = self
+            .calendar
+            .agenda_offset
+            .min(events.len().saturating_sub(1) / 3 * 3);
+        if events.is_empty() {
+            c.icon(
+                "calendar-days",
+                right_x + right_w / 2. - 9.,
+                card_y + 64.,
+                18.,
+                0x526072,
+            );
+            c.center(
+                i18n::tr("Belum ada acara"),
+                right_x + 8.,
+                card_y + 92.,
+                right_w - 16.,
+                10.5,
+                true,
+                0x64748b,
+            );
+            c.center(
+                "",
+                right_x + 8.,
+                card_y + 110.,
+                right_w - 16.,
+                9.0,
+                false,
+                0x404854,
+            );
+        } else {
+            for (list_idx, &(index, event)) in events
+                .iter()
+                .skip(self.calendar.agenda_offset)
+                .take(3)
+                .enumerate()
+            {
+                let ey = card_y + 42. + list_idx as f32 * 42.;
+                let is_editing_this = self.calendar.editing == Some(index);
+                let time = Local
+                    .timestamp_opt(event.at, 0)
+                    .single()
+                    .map(|d| d.format("%H:%M").to_string())
+                    .unwrap_or_default();
+
+                if is_editing_this {
+                    c.control_glass(
+                        right_x + 6.,
+                        ey - 2.,
+                        right_w - 12.,
+                        38.,
+                        6.,
+                        Some(0x818cf8),
+                        false,
+                        true,
+                    );
+                }
+
+                let time_ink = if is_editing_this { 0xa5b4fc } else { 0x818cf8 };
+                c.text(&time, right_x + 10., ey, 36., 11., true, time_ink);
+                let title_w = (right_w - 112.).max(40.);
+                c.text(
+                    &event.title,
+                    right_x + 48.,
+                    ey,
+                    title_w,
+                    11.,
+                    true,
+                    if is_editing_this { 0xffffff } else { INK },
+                );
+                let lead_mins = event.lead_minutes.unwrap_or(s.event_lead_minutes);
+                c.text(
+                    &i18n::format!("{} mnt sebelumnya", "{} min before", lead_mins),
+                    right_x + 48.,
+                    ey + 18.,
+                    title_w,
+                    9.0,
+                    false,
+                    MUTED,
+                );
+                self.calendar_hit(
+                    right_x + 8.,
+                    ey,
+                    title_w + 40.,
+                    32.,
+                    Action::EditEvent(index),
+                );
+
+                let mut icon_x = right_x + right_w - 22.;
+                c.icon("x", icon_x, ey + 4., 14., 0x64748b);
+                self.calendar_hit(icon_x - 4., ey, 22., 26., Action::DeleteEvent(index));
+                if !event.url.is_empty() {
+                    icon_x -= 22.;
+                    c.icon("external-link", icon_x, ey + 4., 14., 0x64748b);
+                    self.calendar_hit(icon_x - 4., ey, 22., 26., Action::EventLink(index));
+                }
+                icon_x -= 22.;
+                c.icon(
+                    "pencil",
+                    icon_x,
+                    ey + 4.,
+                    13.,
+                    if is_editing_this { 0xa5b4fc } else { 0x64748b },
+                );
+                self.calendar_hit(icon_x - 4., ey, 22., 26., Action::EditEvent(index));
+
+                if list_idx < 2 && list_idx + 1 < events.len() && !is_editing_this {
+                    c.rect(right_x + 10., ey + 39., right_w - 20., 1., 0., 0x161a20);
+                }
+            }
+            if events.len() > 3 {
+                c.center(
+                    &format!(
+                        "{}–{} / {}",
+                        self.calendar.agenda_offset + 1,
+                        (self.calendar.agenda_offset + 3).min(events.len()),
+                        events.len()
+                    ),
+                    right_x + 35.,
+                    card_y + 158.,
+                    right_w - 70.,
+                    9.,
+                    false,
+                    MUTED,
+                );
+                for (xx, icon, delta) in [
+                    (right_x + 8., "chevron-left", -1),
+                    (right_x + right_w - 30., "chevron-right", 1),
+                ] {
+                    c.icon(icon, xx + 4., card_y + 158., 12., 0xa5b4fc);
+                    self.calendar_hit(xx, card_y + 154., 22., 22., Action::AgendaPage(delta));
+                }
+            }
+        }
+
+        let mut y = if narrow { 426. } else { 224. };
+        c.icon(
+            if self.calendar.form {
+                "chevron-down"
+            } else {
+                "chevron-right"
+            },
+            x,
+            y + 5.,
+            16.,
+            MUTED,
+        );
+        let form_header = if self.calendar.editing.is_some() {
+            i18n::tr("Edit acara")
+        } else {
+            i18n::tr("Tambah acara")
+        };
+        c.text(
+            form_header,
+            x + 26.,
+            y + 4.,
+            width - 26.,
+            12.,
+            true,
+            if self.calendar.editing.is_some() {
+                0xa5b4fc
+            } else {
+                INK
+            },
+        );
+        self.calendar_hit(x, y - 3., width, 36., Action::EventForm);
+        y += 42.;
+        self.calendar.form_y = y;
+        if self.calendar.form {
+            c.text(i18n::tr("Judul acara"), x, y, width, 10.5, false, MUTED);
             c.text(
-                &date_label,
-                right_x + 12.,
-                card_y + 10.,
-                right_w - 74.,
-                12.,
+                i18n::tr("Pukul (HH:mm)"),
+                x,
+                y + 76.,
+                width / 2. - 8.,
+                10.5,
+                false,
+                MUTED,
+            );
+            c.text(
+                i18n::tr("Ingatkan (menit)"),
+                x + width / 2. + 8.,
+                y + 76.,
+                width / 2. - 8.,
+                10.5,
+                false,
+                MUTED,
+            );
+            c.text(
+                i18n::tr("Link acara (opsional)"),
+                x,
+                y + 152.,
+                width,
+                10.5,
+                false,
+                MUTED,
+            );
+            let is_editing = self.calendar.editing.is_some();
+            let submit_label = if is_editing {
+                i18n::tr("Perbarui acara")
+            } else {
+                i18n::tr("Simpan acara")
+            };
+            let submit_w = if is_editing { 148. } else { 137. };
+            let btn_x = x + width - submit_w;
+            let btn_y = y + 228.;
+            let sy = btn_y - self.calendar.scroll;
+            let hover = self.pointer.0 >= btn_x as i32
+                && self.pointer.0 < (btn_x + submit_w) as i32
+                && self.pointer.1 >= sy as i32
+                && self.pointer.1 < (sy + 36.) as i32;
+            c.control_glass(btn_x, btn_y, submit_w, 36., 9., Some(0x818cf8), hover, true);
+            c.center(
+                submit_label,
+                btn_x,
+                btn_y + 8.5,
+                submit_w,
+                11.5,
                 true,
                 0xffffff,
             );
+            self.calendar_hit(btn_x, btn_y, submit_w, 36., Action::AddEvent);
 
-            let btn_w = 56.;
-            let btn_h = 22.;
-            let btn_x = right_x + right_w - btn_w - 8.;
-            let btn_y = card_y + 7.;
-            let sy = btn_y - self.calendar.scroll;
-            let hover = self.pointer.0 >= btn_x as i32
-                && self.pointer.0 < (btn_x + btn_w) as i32
-                && self.pointer.1 >= sy as i32
-                && self.pointer.1 < (sy + btn_h) as i32;
-            c.control_glass(
-                btn_x,
-                btn_y,
-                btn_w,
-                btn_h,
-                6.,
-                Some(0x818cf8),
-                hover,
-                self.calendar.form,
-            );
-            c.center(
-                i18n::tr("+ Acara"),
-                btn_x,
-                btn_y + 4.5,
-                btn_w,
-                9.5,
-                true,
-                if self.calendar.form || hover {
-                    0xffffff
-                } else {
-                    0xa5b4fc
-                },
-            );
-            self.calendar_hit(btn_x, btn_y, btn_w, btn_h, Action::EventForm);
-
-            c.rect(right_x + 8., card_y + 35., right_w - 16., 1., 0., 0x1a1e25);
-
-            let mut events: Vec<_> = state
-                .data
-                .events
-                .iter()
-                .enumerate()
-                .filter(|(_, e)| {
-                    Local
-                        .timestamp_opt(e.at, 0)
-                        .single()
-                        .is_some_and(|d| d.date_naive() == self.calendar.selected)
-                })
-                .collect();
-            events.sort_by_key(|(_, e)| e.at);
-
-            self.calendar.agenda_offset = self
-                .calendar
-                .agenda_offset
-                .min(events.len().saturating_sub(1) / 3 * 3);
-            if events.is_empty() {
-                c.icon(
-                    "calendar-days",
-                    right_x + right_w / 2. - 9.,
-                    card_y + 64.,
-                    18.,
-                    0x526072,
-                );
-                c.center(
-                    i18n::tr("Belum ada acara"),
-                    right_x + 8.,
-                    card_y + 92.,
-                    right_w - 16.,
-                    10.5,
-                    true,
-                    0x64748b,
-                );
-                c.center(
-                    "",
-                    right_x + 8.,
-                    card_y + 110.,
-                    right_w - 16.,
-                    9.0,
-                    false,
-                    0x404854,
-                );
-            } else {
-                for (list_idx, &(index, event)) in events
-                    .iter()
-                    .skip(self.calendar.agenda_offset)
-                    .take(3)
-                    .enumerate()
-                {
-                    let ey = card_y + 42. + list_idx as f32 * 42.;
-                    let is_editing_this = self.calendar.editing == Some(index);
-                    let time = Local
-                        .timestamp_opt(event.at, 0)
-                        .single()
-                        .map(|d| d.format("%H:%M").to_string())
-                        .unwrap_or_default();
-
-                    if is_editing_this {
-                        c.control_glass(
-                            right_x + 6.,
-                            ey - 2.,
-                            right_w - 12.,
-                            38.,
-                            6.,
-                            Some(0x818cf8),
-                            false,
-                            true,
-                        );
-                    }
-
-                    let time_ink = if is_editing_this { 0xa5b4fc } else { 0x818cf8 };
-                    c.text(&time, right_x + 10., ey, 36., 11., true, time_ink);
-                    let title_w = (right_w - 112.).max(40.);
-                    c.text(
-                        &event.title,
-                        right_x + 48.,
-                        ey,
-                        title_w,
-                        11.,
-                        true,
-                        if is_editing_this { 0xffffff } else { INK },
-                    );
-                    let lead_mins = event.lead_minutes.unwrap_or(s.event_lead_minutes);
-                    c.text(
-                        &i18n::format!("{} mnt sebelumnya", "{} min before", lead_mins),
-                        right_x + 48.,
-                        ey + 18.,
-                        title_w,
-                        9.0,
-                        false,
-                        MUTED,
-                    );
-                    self.calendar_hit(
-                        right_x + 8.,
-                        ey,
-                        title_w + 40.,
-                        32.,
-                        Action::EditEvent(index),
-                    );
-
-                    let mut icon_x = right_x + right_w - 22.;
-                    c.icon("x", icon_x, ey + 4., 14., 0x64748b);
-                    self.calendar_hit(icon_x - 4., ey, 22., 26., Action::DeleteEvent(index));
-                    if !event.url.is_empty() {
-                        icon_x -= 22.;
-                        c.icon("external-link", icon_x, ey + 4., 14., 0x64748b);
-                        self.calendar_hit(icon_x - 4., ey, 22., 26., Action::EventLink(index));
-                    }
-                    icon_x -= 22.;
-                    c.icon(
-                        "pencil",
-                        icon_x,
-                        ey + 4.,
-                        13.,
-                        if is_editing_this { 0xa5b4fc } else { 0x64748b },
-                    );
-                    self.calendar_hit(icon_x - 4., ey, 22., 26., Action::EditEvent(index));
-
-                    if list_idx < 2 && list_idx + 1 < events.len() && !is_editing_this {
-                        c.rect(right_x + 10., ey + 39., right_w - 20., 1., 0., 0x161a20);
-                    }
-                }
-                if events.len() > 3 {
-                    c.center(
-                        &format!(
-                            "{}–{} / {}",
-                            self.calendar.agenda_offset + 1,
-                            (self.calendar.agenda_offset + 3).min(events.len()),
-                            events.len()
-                        ),
-                        right_x + 35.,
-                        card_y + 158.,
-                        right_w - 70.,
-                        9.,
-                        false,
-                        MUTED,
-                    );
-                    for (xx, icon, delta) in [
-                        (right_x + 8., "chevron-left", -1),
-                        (right_x + right_w - 30., "chevron-right", 1),
-                    ] {
-                        c.icon(icon, xx + 4., card_y + 158., 12., 0xa5b4fc);
-                        self.calendar_hit(xx, card_y + 154., 22., 22., Action::AgendaPage(delta));
-                    }
-                }
-            }
-
-            let mut y = if narrow { 426. } else { 224. };
-            c.icon(
-                if self.calendar.form {
-                    "chevron-down"
-                } else {
-                    "chevron-right"
-                },
-                x,
-                y + 5.,
-                16.,
-                MUTED,
-            );
-            let form_header = if self.calendar.editing.is_some() {
-                i18n::tr("Edit acara")
-            } else {
-                i18n::tr("Tambah acara")
-            };
-            c.text(
-                form_header,
-                x + 26.,
-                y + 4.,
-                width - 26.,
-                12.,
-                true,
-                if self.calendar.editing.is_some() {
-                    0xa5b4fc
-                } else {
-                    INK
-                },
-            );
-            self.calendar_hit(x, y - 3., width, 36., Action::EventForm);
-            y += 42.;
-            self.calendar.form_y = y;
-            if self.calendar.form {
-                c.text(i18n::tr("Judul acara"), x, y, width, 10.5, false, MUTED);
-                c.text(
-                    i18n::tr("Pukul (HH:mm)"),
-                    x,
-                    y + 76.,
-                    width / 2. - 8.,
-                    10.5,
-                    false,
-                    MUTED,
-                );
-                c.text(
-                    i18n::tr("Ingatkan (menit)"),
-                    x + width / 2. + 8.,
-                    y + 76.,
-                    width / 2. - 8.,
-                    10.5,
-                    false,
-                    MUTED,
-                );
-                c.text(
-                    i18n::tr("Link acara (opsional)"),
-                    x,
-                    y + 152.,
-                    width,
-                    10.5,
-                    false,
-                    MUTED,
-                );
-                let is_editing = self.calendar.editing.is_some();
-                let submit_label = if is_editing {
-                    i18n::tr("Perbarui acara")
-                } else {
-                    i18n::tr("Simpan acara")
-                };
-                let submit_w = if is_editing { 148. } else { 137. };
-                let btn_x = x + width - submit_w;
-                let btn_y = y + 228.;
-                let sy = btn_y - self.calendar.scroll;
-                let hover = self.pointer.0 >= btn_x as i32
-                    && self.pointer.0 < (btn_x + submit_w) as i32
+            if is_editing {
+                let cancel_w = 76.;
+                let cancel_x = btn_x - cancel_w - 10.;
+                let cancel_hover = self.pointer.0 >= cancel_x as i32
+                    && self.pointer.0 < (cancel_x + cancel_w) as i32
                     && self.pointer.1 >= sy as i32
                     && self.pointer.1 < (sy + 36.) as i32;
-                c.control_glass(btn_x, btn_y, submit_w, 36., 9., Some(0x818cf8), hover, true);
+                c.control_glass(
+                    cancel_x,
+                    btn_y,
+                    cancel_w,
+                    36.,
+                    9.,
+                    None,
+                    cancel_hover,
+                    false,
+                );
                 c.center(
-                    submit_label,
-                    btn_x,
+                    i18n::tr("Batal"),
+                    cancel_x,
                     btn_y + 8.5,
-                    submit_w,
+                    cancel_w,
                     11.5,
                     true,
-                    0xffffff,
+                    if cancel_hover { 0xffffff } else { 0xe2e8f0 },
                 );
-                self.calendar_hit(btn_x, btn_y, submit_w, 36., Action::AddEvent);
-
-                if is_editing {
-                    let cancel_w = 76.;
-                    let cancel_x = btn_x - cancel_w - 10.;
-                    let cancel_hover = self.pointer.0 >= cancel_x as i32
-                        && self.pointer.0 < (cancel_x + cancel_w) as i32
-                        && self.pointer.1 >= sy as i32
-                        && self.pointer.1 < (sy + 36.) as i32;
-                    c.control_glass(
-                        cancel_x,
-                        btn_y,
-                        cancel_w,
-                        36.,
-                        9.,
-                        None,
-                        cancel_hover,
-                        false,
-                    );
-                    c.center(
-                        i18n::tr("Batal"),
-                        cancel_x,
-                        btn_y + 8.5,
-                        cancel_w,
-                        11.5,
-                        true,
-                        if cancel_hover { 0xffffff } else { 0xe2e8f0 },
-                    );
-                    self.calendar_hit(cancel_x, btn_y, cancel_w, 36., Action::CancelEditEvent);
-                }
-
-                c.text(
-                    &i18n::message(&self.calendar.status),
-                    x,
-                    y + 276.,
-                    width,
-                    10.5,
-                    false,
-                    MUTED,
-                );
-                y += 306.;
+                self.calendar_hit(cancel_x, btn_y, cancel_w, 36., Action::CancelEditEvent);
             }
-            self.calendar.content_height = y + 12.;
-            self.calendar.target_scroll = self
-                .calendar
-                .target_scroll
-                .min((self.calendar.content_height - viewport).max(0.));
-            c.end_clip();
+
+            c.text(
+                &i18n::message(&self.calendar.status),
+                x,
+                y + 276.,
+                width,
+                10.5,
+                false,
+                MUTED,
+            );
+            y += 306.;
         }
+        self.calendar.content_height = y + 12.;
+        self.calendar.target_scroll = self
+            .calendar
+            .target_scroll
+            .min((self.calendar.content_height - viewport).max(0.));
+        c.end_clip();
     }
 }
 
