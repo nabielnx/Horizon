@@ -14,7 +14,7 @@ use windows::{
 use windows_numerics::{Matrix3x2, Vector2};
 pub(super) const DESIGN_CENTERED: u8 = 5;
 #[cfg(test)]
-#[path = "mascot_render.rs"]
+#[path = "mascot/render.rs"]
 mod mascot_render;
 thread_local! {static FACTORY:OnceCell<ID2D1Factory>=const{OnceCell::new()};static FONTS:OnceCell<IDWriteFontCollection>=const{OnceCell::new()};static ICONS:RefCell<HashMap<&'static str,ID2D1Geometry>>=RefCell::new(HashMap::new());}
 thread_local! { static EYE_SLIT: OnceCell<ID2D1Geometry> = const { OnceCell::new() }; }

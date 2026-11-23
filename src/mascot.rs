@@ -1,5 +1,8 @@
 //! Seated full-body dusk companion. Poses are deterministic; ground contacts
 //! belong to the rig, not a floating whole-character transform.
+#[cfg(test)]
+pub(crate) mod rig;
+
 use std::time::{Duration, Instant};
 
 #[derive(Clone, Copy)]

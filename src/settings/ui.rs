@@ -1,5 +1,6 @@
 //! Settings uses neutral charcoal surfaces with solid selection fills.
 use crate::*;
+use super::icons as settings_icons;
 
 const X: f32 = 204.;
 const W: f32 = 482.;
@@ -219,7 +220,7 @@ impl Window {
             );
         }
     }
-    pub(super) unsafe fn draw_settings(&mut self, c: &Canvas, state: &Shared) {
+    pub(crate) unsafe fn draw_settings(&mut self, c: &Canvas, state: &Shared) {
         unsafe {
             let s = &state.data.settings;
             c.rect(0., 0., 710., 550., 0., BACKGROUND);
@@ -227,7 +228,7 @@ impl Window {
             c.rect(175., 0., 1., 550., 0., BORDER);
             let _ = c.design_asset(
                 "horizon-brand",
-                include_bytes!("../assets/branding/app-icon.png"),
+                include_bytes!("../../assets/branding/app-icon.png"),
                 (18., 17., 34., 34.),
             );
             c.text("Horizon", 65., 22., 96., 17., true, INK);

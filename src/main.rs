@@ -20,8 +20,6 @@ mod layout;
 mod lyrics;
 use lyrics::disk as lyrics_disk;
 mod mascot;
-#[cfg(test)]
-mod mascot_rig;
 mod media;
 mod model;
 mod monitor;
@@ -31,8 +29,7 @@ mod power;
 mod probes;
 mod reminders;
 mod render;
-mod settings_icons;
-mod settings_ui;
+mod settings;
 mod shelf;
 mod shell_policy;
 mod spotify;

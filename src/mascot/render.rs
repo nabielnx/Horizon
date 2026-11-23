@@ -2,8 +2,8 @@
 //! retained vector materials. Sleeping contours are authored separately and
 //! interpolate from the awake pose with matching control-point topology.
 use super::*;
-use crate::mascot_rig::{Point, Rig, SOLES};
-#[path = "mascot_deform.rs"]
+use crate::mascot::rig::{Point, Rig, SOLES};
+#[path = "deform.rs"]
 mod deform;
 
 pub(super) struct Art {
