@@ -1,3 +1,4 @@
+pub(crate) mod disk;
 use std::{
     ffi::c_void,
     sync::{

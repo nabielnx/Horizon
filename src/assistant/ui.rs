@@ -329,46 +329,44 @@ impl Window {
             }
             if !self.assistant.attachments.is_empty() {
                 self.draw_attachment_row(c, width, waiting);
-            } else if !waiting && !self.assistant.history_open {
-                if self.assistant.latest.is_some() {
-                    self.mini_button(
-                        c,
-                        i18n::tr("Salin"),
-                        160,
-                        189,
-                        52,
-                        28,
-                        Action::AiCopy,
-                        false,
-                        None,
-                    );
-                    if let Some(task) = self
-                        .assistant
-                        .latest
-                        .as_ref()
-                        .and_then(|answer| answer.task.as_deref())
-                    {
-                        let title_width = (width - 356).max(0) as f32;
-                        if title_width > 50. {
-                            c.design_text(
-                                task,
-                                (220., 194., title_width, 20.),
-                                (10., 500, 0),
-                                0xbcbcc0,
-                            );
-                        }
-                        self.mini_button(
-                            c,
-                            i18n::tr("Tambah tugas"),
-                            width - 133,
-                            189,
-                            116,
-                            28,
-                            Action::AiAddTask,
-                            true,
-                            None,
+            } else if !waiting && !self.assistant.history_open && self.assistant.latest.is_some() {
+                self.mini_button(
+                    c,
+                    i18n::tr("Salin"),
+                    160,
+                    189,
+                    52,
+                    28,
+                    Action::AiCopy,
+                    false,
+                    None,
+                );
+                if let Some(task) = self
+                    .assistant
+                    .latest
+                    .as_ref()
+                    .and_then(|answer| answer.task.as_deref())
+                {
+                    let title_width = (width - 356).max(0) as f32;
+                    if title_width > 50. {
+                        c.design_text(
+                            task,
+                            (220., 194., title_width, 20.),
+                            (10., 500, 0),
+                            0xbcbcc0,
                         );
                     }
+                    self.mini_button(
+                        c,
+                        i18n::tr("Tambah tugas"),
+                        width - 133,
+                        189,
+                        116,
+                        28,
+                        Action::AiAddTask,
+                        true,
+                        None,
+                    );
                 }
             }
             self.mini_button(

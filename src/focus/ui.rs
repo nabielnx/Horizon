@@ -7,7 +7,7 @@ enum Control {
 }
 
 impl Window {
-    pub(super) unsafe fn draw_focus(&mut self, c: &Canvas, state: &Shared) {
+    pub(crate) unsafe fn draw_focus(&mut self, c: &Canvas, state: &Shared) {
         unsafe {
             let x = 70.;
             let cw = (state.data.settings.width - 88) as f32;

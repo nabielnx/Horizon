@@ -1,4 +1,5 @@
 //! Spotify catalog and Connect playback. All network and OAuth work is on demand.
+pub(crate) mod ui;
 use crate::{assistant, calendar, lyrics};
 use serde::Deserialize;
 use serde_json::{Value, json};

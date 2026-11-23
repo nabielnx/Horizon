@@ -269,6 +269,7 @@ struct PdhApi {
 }
 
 impl PdhApi {
+    #[allow(clippy::missing_transmute_annotations)]
     unsafe fn load() -> Option<Self> {
         // Keep PDH out of startup and load only the copy that ships with Windows.
         let library =

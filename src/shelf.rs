@@ -1,3 +1,4 @@
+pub(crate) mod ui;
 use std::{collections::VecDeque, io::Read, path::Path, sync::mpsc};
 
 use crate::artwork::PreviewImage;
@@ -180,7 +181,14 @@ fn load_icon(path: &str) -> Option<PreviewImage> {
         if let Some(icon) = large {
             let _ = DestroyIcon(icon);
         }
-        image.filter(|image| image.pixels.chunks_exact(4).any(|pixel| pixel[3] > 0))
+        image.filter(|image| {
+            image
+                .pixels
+                .as_chunks::<4>()
+                .0
+                .iter()
+                .any(|pixel| pixel[3] > 0)
+        })
     }
 }
 enum PreviewKind {

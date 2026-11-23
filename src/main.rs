@@ -2,16 +2,15 @@
 #![allow(unsafe_op_in_unsafe_fn)]
 mod artwork;
 mod assistant;
-mod assistant_image;
-mod assistant_ui;
-mod assistant_voice;
+use assistant::image as assistant_image;
+use assistant::ui as assistant_ui;
+use assistant::voice as assistant_voice;
 mod audio;
 mod calendar;
 mod cover_fallback;
 mod dpi;
 mod figma_ui;
 mod focus;
-mod focus_ui;
 mod host;
 mod icons;
 use host::*;
@@ -19,7 +18,7 @@ mod i18n;
 mod input;
 mod layout;
 mod lyrics;
-mod lyrics_disk;
+use lyrics::disk as lyrics_disk;
 mod mascot;
 #[cfg(test)]
 mod mascot_rig;
@@ -35,10 +34,9 @@ mod render;
 mod settings_icons;
 mod settings_ui;
 mod shelf;
-mod shelf_ui;
 mod shell_policy;
 mod spotify;
-mod spotify_ui;
+use spotify::ui as spotify_ui;
 use spotify_ui::{spotify_search_action, spotify_search_update};
 mod startup;
 mod taskbar;
@@ -3488,7 +3486,7 @@ fn run() -> Result<()> {
                     apply_frame(dialog, settings);
                     dialog
                 } else {
-                    root_state.expanded = surface < 6 || surface >= ASSISTANT_OPACITY;
+                    root_state.expanded = !(6..ASSISTANT_OPACITY).contains(&surface);
                     root_state.page = match surface {
                         ASSISTANT_OPACITY => assistant::PAGE,
                         MONITOR_OPACITY => monitor::PAGE,

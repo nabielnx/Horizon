@@ -1,3 +1,7 @@
+pub(crate) mod image;
+pub(crate) mod ui;
+pub(crate) mod voice;
+
 use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
 use std::{

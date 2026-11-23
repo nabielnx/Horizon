@@ -858,13 +858,12 @@ impl Media {
                             if let Ok(mut data) = state.lock()
                                 && missing_since.get_or_insert_with(Instant::now).elapsed()
                                     >= Duration::from_millis(1500)
+                                && !data.title.is_empty()
                             {
-                                if !data.title.is_empty() {
-                                    *data = Track {
-                                        generation: data.generation.wrapping_add(1),
-                                        ..Track::default()
-                                    };
-                                }
+                                *data = Track {
+                                    generation: data.generation.wrapping_add(1),
+                                    ..Track::default()
+                                };
                             }
                             requested = None;
                             notify(&gui);

@@ -1,7 +1,7 @@
 use crate::*;
 
 impl Window {
-    pub(super) unsafe fn draw_shelf(&mut self, c: &Canvas, state: &Shared) {
+    pub(crate) unsafe fn draw_shelf(&mut self, c: &Canvas, state: &Shared) {
         unsafe {
             let width = state.data.settings.width;
             let x = 70.;
