@@ -362,6 +362,17 @@ impl Canvas {
                 );
             }
 
+            let mut transform = Matrix3x2::default();
+            self.target.GetTransform(&mut transform);
+            let pointer = self.interaction_pointer.get();
+            let local_x = (pointer.0 - transform.M31) / transform.M11.max(0.001);
+            let local_y = pointer.1 - transform.M32;
+            let follow = if local_x >= x && local_x <= x + w && local_y >= y && local_y <= y + h {
+                (local_x - x - w * 0.5) * light * 0.4
+            } else {
+                0.
+            };
+
             let top_sheen = (((21. + light * 11. + selection * 5.) as u32) << 24) | 0xffffff;
 
             if let Ok(stops) = self.target.CreateGradientStopCollection(
@@ -383,8 +394,14 @@ impl Canvas {
                 D2D1_EXTEND_MODE_CLAMP,
             ) && let Ok(brush) = self.target.CreateLinearGradientBrush(
                 &D2D1_LINEAR_GRADIENT_BRUSH_PROPERTIES {
-                    startPoint: Vector2 { X: x, Y: y },
-                    endPoint: Vector2 { X: x, Y: y + h },
+                    startPoint: Vector2 {
+                        X: x + follow,
+                        Y: y,
+                    },
+                    endPoint: Vector2 {
+                        X: x + w * 0.25 + follow,
+                        Y: y + h,
+                    },
                 },
                 None,
                 &stops,
@@ -399,8 +416,15 @@ impl Canvas {
                 );
             }
 
+            let rim_color = if selection > 0.05
+                && let Some(accent_val) = accent
+            {
+                crate::motion::mix(0xffffff, accent_val, selection * 0.5)
+            } else {
+                0xffffff
+            };
             let rim = |base: f32, hover_lift: f32, selected_lift: f32| {
-                (((base + hover_lift * light + selected_lift * selection) as u32) << 24) | 0xffffff
+                (((base + hover_lift * light + selected_lift * selection) as u32) << 24) | rim_color
             };
             let (rim_top, rim_mid, rim_bot) =
                 (rim(48., 12., 4.), rim(16., 4., 2.), rim(6., 1., 1.));
@@ -425,11 +449,11 @@ impl Canvas {
             ) && let Ok(rim_brush) = self.target.CreateLinearGradientBrush(
                 &D2D1_LINEAR_GRADIENT_BRUSH_PROPERTIES {
                     startPoint: Vector2 {
-                        X: x + w * 0.15,
+                        X: x + w * 0.15 + follow * 0.5,
                         Y: y,
                     },
                     endPoint: Vector2 {
-                        X: x + w * 0.85,
+                        X: x + w * 0.85 + follow * 0.5,
                         Y: y + h,
                     },
                 },
@@ -3267,8 +3291,8 @@ impl Canvas {
             }
         }
     }
-    pub fn icon(&self, name: &'static str, x: f32, y: f32, size: f32, _c: u32) {
-        unsafe { self.draw_icon(name, x, y, size, 0xffffff) }
+    pub fn icon(&self, name: &'static str, x: f32, y: f32, size: f32, color: u32) {
+        unsafe { self.draw_icon(name, x, y, size, color) }
     }
     unsafe fn draw_icon(&self, name: &'static str, x: f32, y: f32, size: f32, ink: u32) {
         unsafe {
@@ -4703,6 +4727,55 @@ mod waveform_tests {
                 .expect("CopyPixels");
             let r2 = pixels2[offset + 2];
             assert_eq!(r2, 0, "Heart interior must be hollow/empty when not filled");
+        }
+    }
+    #[test]
+    fn liquid_glass_plate_renders_subtle_sheen_and_icon_preserves_solid_tint() {
+        unsafe {
+            let canvas = Canvas::image(48, 48).expect("Canvas creation");
+            canvas.target.BeginDraw();
+            canvas.target.Clear(Some(&color(0x0a0a0c)));
+            // Render liquid glass background plate
+            canvas.liquid_glass(6., 6., 36., 36., 10., Some(0x5fe0fa), true, false);
+            // Render icon with solid cyan tint
+            canvas.icon("droplet", 16., 16., 16., 0x5fe0fa);
+            canvas.end().expect("end draw");
+            let mut pixels = vec![0u8; 48 * 48 * 4];
+            canvas
+                .bitmap
+                .as_ref()
+                .unwrap()
+                .CopyPixels(std::ptr::null(), 48 * 4, &mut pixels)
+                .expect("CopyPixels");
+            let pixel = |x: usize, y: usize| &pixels[(y * 48 + x) * 4..(y * 48 + x) * 4 + 4];
+
+            // 1. Plate edge has top rim brighter than bottom rim
+            let top_rim = pixel(24, 7);
+            let bottom_rim = pixel(24, 41);
+            assert!(
+                top_rim[0] >= bottom_rim[0] && top_rim[1] >= bottom_rim[1],
+                "Liquid glass rim highlight is brighter at the top"
+            );
+
+            // 2. The droplet outline icon stroke pixels inside 16..32 have cyan tint (b > 150, g > 150)
+            let mut cyan_stroke_found = false;
+            for iy in 16..32 {
+                for ix in 16..32 {
+                    let px = pixel(ix, iy);
+                    if px[0] > 150 && px[1] > 150 {
+                        cyan_stroke_found = true;
+                        assert_eq!(px[3], 255, "Icon stroke has 100% solid opacity");
+                        break;
+                    }
+                }
+                if cyan_stroke_found {
+                    break;
+                }
+            }
+            assert!(
+                cyan_stroke_found,
+                "Droplet outline stroke preserves solid cyan tint"
+            );
         }
     }
 }

@@ -400,6 +400,7 @@ impl Window {
             if fill > 0. {
                 c.rect(xx, 186., segment_w * fill, 4., 2., 0x135227);
             }
+        }
         let caption = if total == 0 {
             i18n::tr("Belum ada").into()
         } else if done == total {

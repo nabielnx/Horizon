@@ -866,23 +866,23 @@ impl Window {
             let press = c.animate_value(key, 1, f32::from(self.pressed && hovered), motion::PRESS);
             let dy = if animate { -hover + press * 1.5 } else { 0. };
             let plate = (14., y + dy, SIDEBAR_SIZE, SIDEBAR_SIZE);
-            c.glass_panel(
-                plate,
-                11.,
-                motion::mix(
-                    motion::mix(0x242424, 0x515153, selection),
-                    0x666668,
-                    hover * 0.25,
-                ),
-                hover,
-            );
-            let marker_h = 14. * selection;
             let accent = match page {
                 0 => render::wave_front_color(cover_wave_tints(track)[0]),
                 1 => FOCUS_ACCENT,
                 assistant::PAGE => 0xcbb6ff,
                 _ => ui::page_accent(page),
             };
+            c.liquid_glass(
+                plate.0,
+                plate.1,
+                plate.2,
+                plate.3,
+                11.,
+                Some(accent),
+                hovered,
+                page == self.page,
+            );
+            let marker_h = 14. * selection;
             if marker_h > 0.05 {
                 c.rect(
                     7.,
@@ -893,7 +893,14 @@ impl Window {
                     motion::mix(0xe9e9ec, accent, selection),
                 );
             }
-            c.icon_centered_tinted(icon, plate, 24., motion::mix(0xffffff, accent, selection));
+            let icon_color = if page == self.page {
+                motion::mix(0xffffff, accent, selection)
+            } else if hovered {
+                0xffffff
+            } else {
+                0xa0a0a5
+            };
+            c.icon_centered_tinted(icon, plate, 24., icon_color);
             self.figma_hit(hit, Action::Page(page));
         }
         c.pop_design_clip();
@@ -919,6 +926,7 @@ impl Window {
             0.,
             0x555555,
         );
+        let settings_hover = self.figma_hover(settings_bounds);
         c.liquid_glass(
             settings_bounds.0,
             settings_bounds.1,
@@ -926,10 +934,11 @@ impl Window {
             settings_bounds.3,
             11.,
             None,
-            self.figma_hover(settings_bounds),
+            settings_hover,
             false,
         );
-        c.icon_centered("settings-gear", settings_bounds, 24.);
+        let settings_color = if settings_hover { 0xffffff } else { 0xa0a0a5 };
+        c.icon_centered_tinted("settings-gear", settings_bounds, 24., settings_color);
         self.figma_hit(settings_bounds, Action::Settings);
     }
     unsafe fn figma_music(

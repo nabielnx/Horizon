@@ -216,6 +216,7 @@ impl Window {
                     _ => 0xffe0e9f0,
                 },
             );
+        }
         self.hit(x, y, 38, 38, action);
     }
     unsafe fn draw_notch(&mut self, c: &Canvas, state: &Shared) {
