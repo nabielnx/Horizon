@@ -396,10 +396,11 @@ fn get(path: &str, alive: impl Fn() -> bool, deadline: std::time::Instant) -> Re
     }
     HTTP_CLIENT.with(|slot| {
         let mut slot = slot.borrow_mut();
-        if slot.is_none() {
-            *slot = Some(HttpClient::new()?);
-        }
-        request(slot.as_ref().unwrap(), path, alive, deadline)
+        let client = match slot.as_ref() {
+            Some(client) => client,
+            None => slot.insert(HttpClient::new()?),
+        };
+        request(client, path, alive, deadline)
     })
 }
 fn response_retry_after(request: &Handle) -> Option<std::time::Duration> {

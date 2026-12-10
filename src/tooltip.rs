@@ -24,21 +24,23 @@ impl State {
         suppress: bool,
         now: Instant,
     ) -> bool {
-        if suppress || hit.is_none() {
-            let was_shown = self.shown_at.is_some();
-            if was_shown {
-                self.last_visible_at = Some(now);
+        let hit = match hit {
+            Some(hit) if !suppress => hit,
+            _ => {
+                let was_shown = self.shown_at.is_some();
+                if was_shown {
+                    self.last_visible_at = Some(now);
+                }
+                self.target = None;
+                self.anchor = None;
+                self.hovered_at = None;
+                self.shown_at = None;
+                unsafe {
+                    let _ = KillTimer(Some(hwnd), TIMER_ID);
+                }
+                return was_shown;
             }
-            self.target = None;
-            self.anchor = None;
-            self.hovered_at = None;
-            self.shown_at = None;
-            unsafe {
-                let _ = KillTimer(Some(hwnd), TIMER_ID);
-            }
-            return was_shown;
-        }
-        let hit = hit.unwrap();
+        };
         let rect = (hit.x, hit.y, hit.w, hit.h);
         if self.target == Some(hit.action) && self.anchor == Some(rect) {
             return false;

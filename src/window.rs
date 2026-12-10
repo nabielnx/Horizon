@@ -3688,7 +3688,9 @@ pub(crate) unsafe extern "system" fn edit_proc(
                 if (*ptr).settings {
                     let fields = [(*ptr).ai_input, (*ptr).ai_model_input, (*ptr).ai_url_input];
                     let backwards = GetKeyState(VK_SHIFT.0 as i32) < 0;
-                    let index = fields.iter().position(|field| *field == hwnd).unwrap();
+                    let Some(index) = fields.iter().position(|field| *field == hwnd) else {
+                        return CallWindowProcW((*ptr).input_proc, hwnd, msg, wp, lp);
+                    };
                     let next = if backwards {
                         index.checked_sub(1)
                     } else {

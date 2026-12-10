@@ -903,6 +903,9 @@ impl Canvas {
                 sink.Close()?;
                 *cache = Some((outline, geometry.cast()?));
             }
+            let Some((_, mask)) = cache.as_ref() else {
+                return Err(windows::Win32::Foundation::E_UNEXPECTED.into());
+            };
             let mut parameters = D2D1_LAYER_PARAMETERS {
                 contentBounds: rect(
                     outline.offset - 1.,
@@ -910,7 +913,7 @@ impl Canvas {
                     outline.width + 2.,
                     outline.height + 1.,
                 ),
-                geometricMask: std::mem::ManuallyDrop::new(Some(cache.as_ref().unwrap().1.clone())),
+                geometricMask: std::mem::ManuallyDrop::new(Some(mask.clone())),
                 maskAntialiasMode: D2D1_ANTIALIAS_MODE_PER_PRIMITIVE,
                 maskTransform: Matrix3x2 {
                     M11: 1.,
@@ -1067,8 +1070,7 @@ impl Canvas {
                 return;
             }
             if let Ok(ambient) = self.brush((((10. * glass).round() as u32) << 24) | 0xffffff) {
-                let brush: ID2D1Brush = ambient.cast().unwrap();
-                draw(&brush, rim_width);
+                draw(&ambient, rim_width);
             }
             let rim = |a: f32| D2D1_COLOR_F {
                 r: 1.,
@@ -1132,11 +1134,10 @@ impl Canvas {
                     None,
                     &stops,
                 ) {
-                    let brush: ID2D1Brush = radial.cast().unwrap();
-                    brush.SetOpacity(0.24);
-                    draw(&brush, halo_width);
-                    brush.SetOpacity(1.0);
-                    draw(&brush, rim_width);
+                    radial.SetOpacity(0.24);
+                    draw(&radial, halo_width);
+                    radial.SetOpacity(1.0);
+                    draw(&radial, rim_width);
                 }
             }
         }
@@ -1429,8 +1430,11 @@ impl Canvas {
                 *cache = Some((palette, brushes));
             }
             let (x, y, width, height) = bounds;
+            let Some((_, brushes)) = cache.as_ref() else {
+                return;
+            };
             let blobs = crate::motion::glow_blobs(seconds, seed);
-            for (brush, blob) in cache.as_ref().unwrap().1.iter().zip(blobs) {
+            for (brush, blob) in brushes.iter().zip(blobs) {
                 let center = Vector2 {
                     X: x + width * blob.x,
                     Y: y + height * blob.y,
@@ -1559,16 +1563,18 @@ impl Canvas {
     ) -> Result<()> {
         unsafe {
             let mut cache = self.file_icons.borrow_mut();
-            let bitmap = if let Some((_, bitmap)) = cache.iter().find(|(key, _)| key == path) {
-                bitmap
-            } else {
-                let bitmap = self.preview_bitmap(image)?;
-                if cache.len() >= 12 {
-                    cache.pop_front();
+            let index = match cache.iter().position(|(key, _)| key == path) {
+                Some(index) => index,
+                None => {
+                    let bitmap = self.preview_bitmap(image)?;
+                    if cache.len() >= 12 {
+                        cache.pop_front();
+                    }
+                    cache.push_back((path.into(), bitmap));
+                    cache.len() - 1
                 }
-                cache.push_back((path.into(), bitmap));
-                &cache.back().unwrap().1
             };
+            let bitmap = &cache[index].1;
             self.target.DrawBitmap(
                 bitmap,
                 Some(&rect(x, y, size, size)),
@@ -2986,8 +2992,8 @@ impl Canvas {
                         && old.width == width_key
                         && old.style == style_key
                         && old.scroll == scroll
-                }) {
-                    let old = cache.remove(index).unwrap();
+                }) && let Some(old) = cache.remove(index)
+                {
                     let layout = old.layout.clone();
                     cache.push_front(old);
                     return Ok(layout);

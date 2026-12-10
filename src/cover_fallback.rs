@@ -206,13 +206,17 @@ fn lookup_country(
         )
     })?;
     let url = row["artworkUrl100"].as_str().ok_or("Missing artwork URL")?;
+    // `choose` only accepts rows with a validated Apple catalogue link.
+    let link = row["trackViewUrl"]
+        .as_str()
+        .ok_or("Missing catalogue link")?;
     let (host, path) = artwork_address(url).ok_or("Invalid artwork host")?;
     let bytes = get(host, path, 512 * 1024)?;
     let palette = crate::artwork::palette(&bytes).ok_or("Invalid catalogue image")?;
     Ok(Artwork {
         bytes: Arc::new(bytes),
         palette,
-        link: row["trackViewUrl"].as_str().unwrap().into(),
+        link: link.into(),
     })
 }
 
@@ -326,6 +330,36 @@ pub fn worker(
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn match_without_catalogue_link_is_rejected() {
+        use windows::Win32::System::Com::{COINIT_MULTITHREADED, CoInitializeEx};
+        let _ = unsafe { CoInitializeEx(None, COINIT_MULTITHREADED) };
+        let job = Job {
+            key: "fixture".into(),
+            generation: 0,
+            title: "Example Song".into(),
+            artist: "Primary Artist".into(),
+            album: "Example Song".into(),
+            duration: 235.785,
+        };
+        let cover = find_cover(&job, "ID", &|| true, &|host, _, _| {
+            if host == "itunes.apple.com" {
+                let row = serde_json::json!({
+                    "trackName": "Example Song",
+                    "artistName": "Primary Artist",
+                    "collectionName": "Example Song - Single",
+                    "trackTimeMillis": 235785,
+                    "artworkUrl100": "https://is1-ssl.mzstatic.com/image/test.jpg",
+                });
+                return Ok(serde_json::json!({"results": [row]})
+                    .to_string()
+                    .into_bytes());
+            }
+            Ok(include_bytes!("../assets/fixtures/cover.png").to_vec())
+        });
+        assert!(cover.is_err());
+    }
 
     #[test]
     fn looks_in_the_local_catalogue_before_the_us_store() {
