@@ -75,7 +75,6 @@ pub(crate) enum Action {
     OpenTaskManager,
     Setting(usize, i32),
     Settings,
-    #[allow(dead_code)]
     SettingsAt(usize),
     TestSound,
     Focus,

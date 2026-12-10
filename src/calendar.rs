@@ -91,7 +91,7 @@ impl Calendar {
     }
 }
 
-#[allow(dead_code)]
+#[cfg(test)]
 pub fn make_event(
     date: NaiveDate,
     title: &str,

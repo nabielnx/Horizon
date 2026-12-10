@@ -64,7 +64,6 @@ pub enum Mode {
     Hidden,
 }
 
-#[allow(dead_code)]
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub struct Size {
     pub width: f32,
@@ -88,7 +87,6 @@ impl Mode {
         };
         size
     }
-    #[allow(dead_code)]
     pub fn size(self, panel_width: f32) -> Size {
         let width = if panel_width.is_finite() {
             panel_width.max(1.)
