@@ -2,6 +2,17 @@
 
 ## 0.3.0 — Unreleased
 
+- Add a system monitor page with RAM, commit, disk, power, network and
+  per-process statistics, and a shortcut to Task Manager.
+
+- Add a shared Direct2D hover tooltip engine and borderless surface tokens
+  used by the settings, tasks, shelf, assistant and media panels.
+
+- Redesign the companion and app icon as a crescent moon character.
+
+- Split the assistant, focus, lyrics, shelf, Spotify, mascot and settings
+  modules into subdirectories and move the Win32 window loop into `window.rs`.
+
 - Reduce compact height to 42px, keeping its width and fitting its floating
   5px gap inside a 48px top taskbar. Recenter artwork/status, reflow lyrics and
   resize the quiet mascot/clock; retain medium and expanded panel dimensions.

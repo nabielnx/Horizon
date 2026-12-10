@@ -36,6 +36,13 @@ Individual commands:
 ./scripts/verify.ps1 -SkipPreviews
 ```
 
+Optional tools:
+
+- `./scripts/package-installer.ps1` builds an MSI from the portable release
+  folder in `artifacts` (run `./build.ps1` first).
+- `./scripts/measure-memory.ps1 -ProcessId <pid>` samples working set, private
+  memory, CPU time and thread count of a running Horizon process as JSON.
+
 Scripts also work from another current directory. An optional
 `HORIZON_TOOLCHAIN`, `-ToolRoot` argument or ignored `.local-build.json` can
 select a portable Rust installation with `cargo` and `rustup` subdirectories.
