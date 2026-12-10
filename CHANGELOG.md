@@ -2,6 +2,10 @@
 
 ## 0.3.0 — Unreleased
 
+- Fix an intermittent access violation when a worker thread released the
+  last COM apartment reference while WinRT factories were still cached; the
+  Spotify login callback no longer depends on WinRT URI parsing.
+
 - Add a system monitor page with RAM, commit, disk, power, network and
   per-process statistics, and a shortcut to Task Manager.
 
