@@ -149,6 +149,7 @@ pub fn safe_url(url: &str) -> bool {
     {
         return false;
     }
+    crate::keep_mta_alive();
     let Ok(uri) = windows::Foundation::Uri::CreateUri(&HSTRING::from(url)) else {
         return false;
     };

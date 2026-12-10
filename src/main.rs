@@ -63,8 +63,23 @@ pub(crate) fn trace(message: &str) {
         eprintln!("{message}");
     }
 }
+/// Keep the process-wide MTA alive for the lifetime of the process.
+///
+/// windows-rs caches WinRT activation factories process-wide. Worker threads
+/// that call `CoUninitialize`/`RoUninitialize` could otherwise tear down the
+/// last MTA reference and free those cached factories, leaving dangling
+/// pointers for any thread that activates the same class later.
+pub(crate) fn keep_mta_alive() {
+    static ONCE: std::sync::Once = std::sync::Once::new();
+    ONCE.call_once(|| {
+        // The cookie is intentionally never released.
+        let _ = unsafe { windows::Win32::System::Com::CoIncrementMTAUsage() };
+    });
+}
+
 fn main() {
     let _ = APP_STARTED.set(Instant::now());
+    keep_mta_alive();
     if let Err(error) = run() {
         if std::env::args().any(|a| a == "--offscreen") {
             eprintln!("{error}");
