@@ -5,11 +5,11 @@ runtime or .NET runtime.
 
 | Area | Main modules |
 | --- | --- |
-| Entry point, Win32 window, message loop and host geometry | `main.rs`, `window.rs`, `host.rs`, `dpi.rs`, `layout.rs`, `shell_policy.rs`, `taskbar.rs` |
+| Entry point, Win32 window, message loop and host geometry | `main.rs`, `window.rs` (`window/actions.rs`, `wndproc.rs`, `create.rs`, `edit.rs`, `frame.rs`), `host.rs`, `dpi.rs`, `layout.rs`, `shell_policy.rs`, `taskbar.rs` |
 | Input, tooltips and native edit fields | `input.rs`, `tooltip.rs` |
-| Direct2D/DirectWrite drawing, palettes, icons and surface tokens | `render.rs`, `surface.rs`, `icons.rs`, `settings/icons.rs`, `motion.rs` |
+| Direct2D/DirectWrite drawing, palettes, icons and surface tokens | `render.rs` (`render/glass.rs`, `glow.rs`, `images.rs`, `wave.rs`, `water.rs`, `shapes.rs`, `eyes.rs`, `design.rs`, `text.rs`, `glyphs.rs`), `surface.rs`, `icons.rs`, `settings/icons.rs`, `motion.rs` |
 | Dusk companion rig, deformation and rendering | `mascot.rs`, `mascot/rig.rs`, `mascot/deform.rs`, `mascot/render.rs`, `assets/branding` |
-| Page composition and interaction | `ui.rs`, `figma_ui.rs`, `tasks_ui.rs`, `shelf/ui.rs`, `focus/ui.rs`, `settings/ui.rs`, `spotify/ui.rs`, `assistant/ui.rs` |
+| Page composition and interaction | `ui.rs`, `figma_ui.rs` (`figma_ui/music_page.rs`, `focus_page.rs`, `calendar_page.rs`, `dashboard_page.rs`, `sidebar.rs`), `tasks_ui.rs`, `shelf/ui.rs`, `focus/ui.rs`, `settings/ui.rs`, `spotify/ui.rs`, `assistant/ui.rs` |
 | Local state and time-based features | `model.rs`, `settings.rs`, `calendar.rs`, `reminders.rs`, `focus.rs`, `startup.rs`, `i18n.rs` |
 | Media sessions, artwork, audio and Spotify | `media.rs`, `artwork.rs`, `cover_fallback.rs`, `audio.rs`, `spotify.rs` |
 | Lyric requests and bounded persistence | `lyrics.rs`, `lyrics/disk.rs` |
@@ -50,7 +50,7 @@ route timings/statuses, without lyric text. Successful lyrics remain on disk
 for up to 30 days (256 records/8 MiB), independently of the 32-record/2 MiB hot
 memory cache. Cache history is merged on write and hydrated on demand.
 
-Technical debt includes large `render.rs`, `window.rs` and `figma_ui.rs` modules,
+Technical debt includes very long functions (`window::action` and `window::wndproc`), large `media.rs`, `monitor.rs` and `tasks_ui.rs` modules,
 coexisting legacy/Figma paths, and version-specific diagnostic output names.
 Split these incrementally with fixture coverage. See [design notes](../FIGMA-IMPLEMENTATION.md)
 for current geometry and rendering choices.
