@@ -43,6 +43,12 @@ pub unsafe fn outline(factory: &ID2D1Factory, name: &str) -> Result<ID2D1Geometr
             "plus" => include_str!("../assets/icons/plus.svg"),
             "minus" => include_str!("../assets/icons/minus.svg"),
             "info" => include_str!("../assets/icons/info.svg"),
+            "chat-bubble" => {
+                r#"<path d="M6 3H18C19.105 3 20 3.895 20 5V15C20 16.105 19.105 17 18 17H9.2L4.9 20.7C4.45 21.08 4 20.76 4 20.18V5C4 3.895 4.895 3 6 3ZM7 8V9.6H17V8H7ZM7 11.4V13H13.5V11.4H7Z"/>"#
+            }
+            "image" => {
+                r#"<path d="M5 4H19C20.1 4 21 4.9 21 6V18C21 19.1 20.1 20 19 20H5C3.9 20 3 19.1 3 18V6C3 4.9 3.9 4 5 4ZM5.5 6V18H18.5V6H5.5ZM6.5 16.5L10 12L12.8 14.8L15 12.6L17.5 16.5H6.5ZM8.5 8.2C9.22 8.2 9.8 8.78 9.8 9.5C9.8 10.22 9.22 10.8 8.5 10.8C7.78 10.8 7.2 10.22 7.2 9.5C7.2 8.78 7.78 8.2 8.5 8.2Z"/>"#
+            }
             "sparkles" | "sparkle" => include_str!("../assets/icons/sparkle.svg"),
             "mic-2" | "microphone-stage" => include_str!("../assets/icons/microphone-stage.svg"),
             "speaker" => include_str!("../assets/icons/speaker.svg"),
@@ -56,6 +62,9 @@ pub unsafe fn outline(factory: &ID2D1Factory, name: &str) -> Result<ID2D1Geometr
             "files" => include_str!("../assets/icons/files.svg"),
             "copy" => include_str!("../assets/icons/copy.svg"),
             "file-text" => include_str!("../assets/icons/file-text.svg"),
+            "paperclip" => {
+                r#"<path d="M17.35 7L17.35 16A5.35 5.35 0 0 1 6.65 16L6.65 7A3.85 3.85 0 0 1 14.35 7L14.35 15A2.35 2.35 0 0 1 9.65 15L9.65 8.5A0.85 0.85 0 0 1 11.35 8.5L11.35 15A0.65 0.65 0 0 0 12.65 15L12.65 7A2.15 2.15 0 0 0 8.35 7L8.35 16A3.65 3.65 0 0 0 15.65 16L15.65 7A0.85 0.85 0 0 1 17.35 7Z"/>"#
+            }
             "spotify" | "spotify-logo" => include_str!("../assets/icons/spotify-logo.svg"),
             _ => {
                 return Err(Error::new(

@@ -188,6 +188,12 @@ pub struct Task {
     pub notified: bool,
     #[serde(default)]
     pub priority: u8,
+    #[serde(default, skip_serializing_if = "String::is_empty")]
+    pub workspace: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub remind_minutes: Option<u32>,
+    #[serde(default)]
+    pub lead_notified: bool,
 }
 #[derive(Clone, Serialize, Deserialize)]
 pub struct Event {
@@ -214,6 +220,8 @@ pub struct Data {
     pub focus_remaining: Option<u64>,
     pub settings: Settings,
     pub tasks: Vec<Task>,
+    #[serde(default)]
+    pub task_workspaces: Vec<String>,
     pub events: Vec<Event>,
     pub water: u32,
     pub day: String,
@@ -235,9 +243,129 @@ impl Data {
             Self::default()
         };
         data.settings.normalize();
+        data.normalize_workspaces();
         data.focus.task = data.focus.task.filter(|&i| i < data.tasks.len());
         data.reset_day();
         Ok(data)
+    }
+    pub fn normalize_workspaces(&mut self) {
+        let mut clean = Vec::new();
+        for raw in std::mem::take(&mut self.task_workspaces) {
+            let trimmed: String = raw.trim().chars().take(24).collect();
+            if trimmed.is_empty()
+                || trimmed.eq_ignore_ascii_case("utama")
+                || trimmed.eq_ignore_ascii_case("general")
+                || clean
+                    .iter()
+                    .any(|existing: &String| existing.eq_ignore_ascii_case(&trimmed))
+            {
+                continue;
+            }
+            if clean.len() < 16 {
+                clean.push(trimmed);
+            }
+        }
+        for task in &mut self.tasks {
+            let trimmed: String = task.workspace.trim().chars().take(24).collect();
+            if trimmed.is_empty()
+                || trimmed.eq_ignore_ascii_case("utama")
+                || trimmed.eq_ignore_ascii_case("general")
+            {
+                task.workspace.clear();
+                continue;
+            }
+            if let Some(existing) = clean
+                .iter()
+                .find(|existing| existing.eq_ignore_ascii_case(&trimmed))
+            {
+                task.workspace.clone_from(existing);
+            } else if clean.len() < 16 {
+                clean.push(trimmed.clone());
+                task.workspace = trimmed;
+            } else {
+                task.workspace.clear();
+            }
+        }
+        self.task_workspaces = clean;
+    }
+    pub fn workspace_key(&self, index: usize) -> &str {
+        index
+            .checked_sub(1)
+            .and_then(|i| self.task_workspaces.get(i))
+            .map_or("", String::as_str)
+    }
+    pub fn workspace_task_indices(&self, index: usize) -> Vec<usize> {
+        let key = self.workspace_key(index);
+        self.tasks
+            .iter()
+            .enumerate()
+            .filter(|(_, task)| task.workspace == key)
+            .map(|(i, _)| i)
+            .collect()
+    }
+    pub fn add_task_workspace(&mut self, raw: &str) -> Option<usize> {
+        let trimmed: String = raw.trim().chars().take(24).collect();
+        if trimmed.is_empty() {
+            return None;
+        }
+        if trimmed.eq_ignore_ascii_case("utama") || trimmed.eq_ignore_ascii_case("general") {
+            return Some(0);
+        }
+        if let Some(pos) = self
+            .task_workspaces
+            .iter()
+            .position(|existing| existing.eq_ignore_ascii_case(&trimmed))
+        {
+            return Some(pos + 1);
+        }
+        if self.task_workspaces.len() >= 16 {
+            return None;
+        }
+        self.task_workspaces.push(trimmed);
+        Some(self.task_workspaces.len())
+    }
+    pub fn rename_task_workspace(&mut self, index: usize, raw: &str) -> Option<usize> {
+        let pos = index.checked_sub(1)?;
+        if pos >= self.task_workspaces.len() {
+            return None;
+        }
+        let trimmed: String = raw.trim().chars().take(24).collect();
+        if trimmed.is_empty()
+            || trimmed.eq_ignore_ascii_case("utama")
+            || trimmed.eq_ignore_ascii_case("general")
+        {
+            return None;
+        }
+        if self
+            .task_workspaces
+            .iter()
+            .enumerate()
+            .any(|(i, existing)| i != pos && existing.eq_ignore_ascii_case(&trimmed))
+        {
+            return None;
+        }
+        let old = std::mem::replace(&mut self.task_workspaces[pos], trimmed.clone());
+        for task in &mut self.tasks {
+            if task.workspace == old {
+                task.workspace.clone_from(&trimmed);
+            }
+        }
+        Some(index)
+    }
+    pub fn remove_task_workspace(&mut self, index: usize) -> bool {
+        let Some(pos) = index.checked_sub(1) else {
+            return false;
+        };
+        if pos >= self.task_workspaces.len() {
+            return false;
+        }
+        let removed = self.task_workspaces.remove(pos);
+        for task in &mut self.tasks {
+            if task.workspace == removed {
+                task.workspace.clear();
+            }
+        }
+        true
     }
     pub fn reset_day(&mut self) {
         let today = Local::now().format("%Y-%m-%d").to_string();
@@ -363,14 +491,77 @@ mod tests {
         d.tasks.push(Task {
             text: "Keep me".into(),
             done: false,
-            due: None,
+            due: Some(1_800_000_000),
             notified: false,
             priority: 0,
+            workspace: String::new(),
+            remind_minutes: Some(15),
+            lead_notified: false,
         });
         d.save(&p).expect("save");
         let r = Data::load(&p).expect("load");
         assert_eq!(r.settings.water_interval, 1);
         assert_eq!(r.tasks[0].text, "Keep me");
+        assert_eq!(r.tasks[0].remind_minutes, Some(15));
         fs::remove_file(p).expect("cleanup");
+    }
+
+    #[test]
+    fn task_workspaces_isolate_deduplicate_and_safely_reassign_on_delete() {
+        let mut d = Data::default();
+        assert_eq!(d.add_task_workspace("  Utama "), Some(0));
+        assert_eq!(d.add_task_workspace("Kuliah"), Some(1));
+        assert_eq!(d.add_task_workspace("kuliah"), Some(1));
+        assert_eq!(d.add_task_workspace("Kerja"), Some(2));
+        assert_eq!(d.task_workspaces, vec!["Kuliah", "Kerja"]);
+
+        d.tasks.push(Task {
+            text: "Default item".into(),
+            done: false,
+            due: None,
+            notified: false,
+            priority: 0,
+            workspace: String::new(),
+            remind_minutes: None,
+            lead_notified: false,
+        });
+        d.tasks.push(Task {
+            text: "Bab 3".into(),
+            done: false,
+            due: None,
+            notified: false,
+            priority: 2,
+            workspace: d.workspace_key(1).into(),
+            remind_minutes: None,
+            lead_notified: false,
+        });
+        d.tasks.push(Task {
+            text: "PR review".into(),
+            done: false,
+            due: None,
+            notified: false,
+            priority: 1,
+            workspace: d.workspace_key(2).into(),
+            remind_minutes: None,
+            lead_notified: false,
+        });
+
+        assert_eq!(d.workspace_task_indices(0), vec![0]);
+        assert_eq!(d.workspace_task_indices(1), vec![1]);
+        assert_eq!(d.workspace_task_indices(2), vec![2]);
+
+        assert_eq!(d.rename_task_workspace(0, "Baru"), None);
+        assert_eq!(d.rename_task_workspace(1, "kerja"), None);
+        assert_eq!(d.rename_task_workspace(1, "Kampus"), Some(1));
+        assert_eq!(d.task_workspaces, vec!["Kampus", "Kerja"]);
+        assert_eq!(d.tasks[1].workspace, "Kampus");
+        assert_eq!(d.workspace_task_indices(1), vec![1]);
+
+        assert!(!d.remove_task_workspace(0));
+        assert!(d.remove_task_workspace(1));
+        assert_eq!(d.task_workspaces, vec!["Kerja"]);
+        assert_eq!(d.tasks[1].workspace, "");
+        assert_eq!(d.workspace_task_indices(0), vec![0, 1]);
+        assert_eq!(d.workspace_task_indices(1), vec![2]);
     }
 }

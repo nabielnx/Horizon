@@ -89,6 +89,7 @@ pub fn notify_completion(s: &mut Shared, message: &'static str, panel_open: bool
             is_water: false,
             page: 1,
             url: String::new(),
+            workspace: String::new(),
         });
     }
 }

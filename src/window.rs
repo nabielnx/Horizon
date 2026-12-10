@@ -98,6 +98,7 @@ pub(crate) enum Action {
     CoverSource,
     Drink,
     DrinkAmount(u32),
+    SubtractWater(u32),
     ResetWater,
     SetFocusMinutes(u32),
     SetBreakMinutes(u32),
@@ -109,8 +110,23 @@ pub(crate) enum Action {
     FinishFocusTask,
     ToggleTask(usize),
     DeleteTask(usize),
+    EditTask(usize),
     SetTaskPriority(u8),
     TaskPriorityMenu,
+    TaskDeadlineMenu,
+    TaskDeadlineMonth(i32),
+    PickTaskDeadlineDate(i32),
+    SetDeadlineTab(u8),
+    SetTaskDeadlinePreset(u8),
+    AdjustTaskDeadline(i32),
+    SetTaskRemindMinutes(u32),
+    ClearTaskDeadline,
+    SelectTaskWorkspace(usize),
+    StartNewWorkspace,
+    StartRenameWorkspace(usize),
+    CancelTaskComposer,
+    DeleteTaskWorkspace(usize),
+    ScrollTaskWorkspaces(i32),
     AgendaPage(i32),
     CalendarAgenda,
     AddTask,
@@ -123,6 +139,7 @@ pub(crate) enum Action {
     CancelEditEvent,
     DeleteEvent(usize),
     EventLink(usize),
+    PickShelfFiles,
     RemoveShelfFile(usize),
     ClearShelfFiles,
     OpenShelfFile(usize),
@@ -149,6 +166,16 @@ pub struct Alert {
     pub is_water: bool,
     pub page: usize,
     pub url: String,
+    #[serde(default, skip_serializing_if = "String::is_empty")]
+    pub workspace: String,
+}
+#[derive(Clone, Copy, PartialEq, Eq, Default)]
+pub(crate) enum TaskComposer {
+    #[default]
+    Add,
+    NewWorkspace,
+    RenameWorkspace(usize),
+    EditTask(usize),
 }
 #[derive(Default)]
 pub(crate) struct Shared {
@@ -205,7 +232,7 @@ pub(crate) struct Window {
     pub(crate) assistant: assistant::Assistant,
     pub(crate) monitor: monitor::Monitor,
     pub(crate) event_inputs: [HWND; 4],
-    pub(crate) input_layout: Option<[i32; 9]>,
+    pub(crate) input_layout: Option<[i32; 13]>,
     pub(crate) calendar: calendar::Calendar,
     pub(crate) palette: motion::Palette,
     pub(crate) lyric_glow_phase: f64,
@@ -233,6 +260,18 @@ pub(crate) struct Window {
     pub(crate) scrubbing: Option<Scrub>,
     pub(crate) volume_drag: Option<(i32, i32)>,
     pub(crate) task_priority: u8,
+    pub(crate) task_workspace: usize,
+    pub(crate) task_composer: TaskComposer,
+    pub(crate) task_due: Option<i64>,
+    pub(crate) task_remind_minutes: u32,
+    pub(crate) deadline_open: bool,
+    pub(crate) deadline_month: chrono::NaiveDate,
+    pub(crate) deadline_tab: u8,
+    pub(crate) workspace_scroll: f32,
+    pub(crate) workspace_scroll_max: f32,
+    pub(crate) workspace_rail: (i32, i32, i32, i32),
+    pub(crate) workspace_drag: Option<(i32, f32, bool)>,
+    pub(crate) workspace_reveal: bool,
     pub(crate) focus_task_menu: bool,
     pub(crate) focus_task_offset: usize,
     pub(crate) sidebar_scroll: f32,
@@ -246,6 +285,7 @@ pub(crate) struct Window {
     pub(crate) feedback: Option<(usize, Instant)>,
     pub(crate) water_fill: f32,
     pub(crate) shelf_detail: bool,
+    pub(crate) tooltip: tooltip::State,
 }
 
 impl Shared {
@@ -290,6 +330,38 @@ pub(crate) fn spotify_volume_to(w: &Window, mouse_x: i32, hit_x: i32, hit_w: i32
         volume.set_level(level);
     }
 }
+pub(crate) fn sync_tooltip(hwnd: HWND, w: &mut Window) {
+    let suppress = (!w.settings && (!w.expanded || w.expansion < 0.98))
+        || w.pressed
+        || w.scrubbing.is_some()
+        || w.volume_drag.is_some()
+        || w.workspace_drag.is_some();
+    let hit = if suppress {
+        None
+    } else {
+        let (x, y) = w.pointer;
+        let state = w.shared.borrow();
+        w.hits
+            .iter()
+            .find(|h| {
+                x >= h.x
+                    && x < h.x + h.w
+                    && y >= h.y
+                    && y < h.y + h.h
+                    && tooltip::resolve(h.action, w, &state).is_some()
+            })
+            .map(|h| (h.x, h.y, h.w, h.h, h.action))
+    };
+    let hit_ref = hit.map(|(x, y, w, h, action)| Hit { x, y, w, h, action });
+    if unsafe {
+        w.tooltip
+            .observe(hwnd, hit_ref.as_ref(), suppress, Instant::now())
+    } {
+        unsafe {
+            let _ = InvalidateRect(Some(hwnd), None, false);
+        }
+    }
+}
 pub(crate) struct Overlay {
     pub(crate) bitmap: windows::Win32::Graphics::Direct2D::ID2D1Bitmap,
     pub(crate) started: Instant,
@@ -300,29 +372,93 @@ pub(crate) struct Overlay {
 pub(crate) const INK: u32 = 0xf2f4f6;
 pub(crate) const MUTED: u32 = 0x8e9aa7;
 pub(crate) fn parse_task(input: &str) -> (String, Option<i64>) {
-    if let Some((text, time)) = input.rsplit_once('@')
-        && let Ok(time) = chrono::NaiveTime::parse_from_str(time.trim(), "%H:%M")
-    {
+    use chrono::Datelike;
+    if let Some((text, raw)) = input.rsplit_once('@') {
+        let trimmed = raw.trim();
         let now = Local::now();
-        if let Some(mut due) = Local
-            .from_local_datetime(&now.date_naive().and_time(time))
-            .single()
+        if let Ok(time) = chrono::NaiveTime::parse_from_str(trimmed, "%H:%M")
+            && let Some(mut due) = Local
+                .from_local_datetime(&now.date_naive().and_time(time))
+                .single()
         {
             if due <= now {
                 due += chrono::Duration::days(1);
             }
             return (text.trim().into(), Some(due.timestamp()));
         }
+        let mut parts = trimmed.split_whitespace();
+        if let (Some(date_part), Some(time_part), None) = (parts.next(), parts.next(), parts.next())
+            && let Ok(time) = chrono::NaiveTime::parse_from_str(time_part, "%H:%M")
+        {
+            let sep = if date_part.contains('/') { '/' } else { '-' };
+            let mut dm = date_part.split(sep);
+            if let (Some(d), Some(m), None) = (dm.next(), dm.next(), dm.next())
+                && let (Ok(day), Ok(month)) = (d.parse::<u32>(), m.parse::<u32>())
+            {
+                let mut year = now.year();
+                let candidate = chrono::NaiveDate::from_ymd_opt(year, month, day)
+                    .and_then(|date| Local.from_local_datetime(&date.and_time(time)).single());
+                if let Some(mut due) = candidate {
+                    if due <= now {
+                        year += 1;
+                        if let Some(next_year) = chrono::NaiveDate::from_ymd_opt(year, month, day)
+                            .and_then(|date| {
+                                Local.from_local_datetime(&date.and_time(time)).single()
+                            })
+                        {
+                            due = next_year;
+                        }
+                    }
+                    return (text.trim().into(), Some(due.timestamp()));
+                }
+            }
+        }
     }
     (input.trim().into(), None)
+}
+pub(crate) fn default_deadline_ts(now_ts: i64) -> i64 {
+    use chrono::Timelike;
+    if let Some(now) = Local.timestamp_opt(now_ts, 0).single() {
+        let base = now + chrono::Duration::hours(1);
+        if let Some(t) = base.date_naive().and_hms_opt(base.hour(), 0, 0)
+            && let Some(dt) = Local.from_local_datetime(&t).single()
+        {
+            return dt.timestamp();
+        }
+    }
+    now_ts + 3600
+}
+fn deadline_preset_ts(preset: u8, now_ts: i64) -> i64 {
+    let now = Local
+        .timestamp_opt(now_ts, 0)
+        .single()
+        .unwrap_or_else(Local::now);
+    let rounded = (now_ts / 60) * 60;
+    match preset {
+        0 => rounded + 30 * 60,
+        1 => rounded + 60 * 60,
+        2 => now
+            .date_naive()
+            .and_hms_opt(23, 59, 0)
+            .and_then(|t| Local.from_local_datetime(&t).single())
+            .map(|dt| dt.timestamp())
+            .filter(|&ts| ts > now_ts + 60)
+            .unwrap_or(rounded + 30 * 60),
+        _ => (now.date_naive() + chrono::Duration::days(1))
+            .and_hms_opt(9, 0, 0)
+            .and_then(|t| Local.from_local_datetime(&t).single())
+            .map_or(rounded + 24 * 3600, |dt| dt.timestamp()),
+    }
 }
 pub(crate) const EXPANDED_HEIGHT: i32 = 280;
 pub(crate) const EXPANDED_RADIUS: f32 = 32.;
 pub(crate) const SIDEBAR_TOP: f32 = 10.;
-pub(crate) const SIDEBAR_SIZE: f32 = 32.;
-pub(crate) const SIDEBAR_GAP: f32 = 4.;
-pub(crate) const SIDEBAR_STEP: f32 = SIDEBAR_SIZE + SIDEBAR_GAP;
-pub(crate) const SIDEBAR_SETTINGS_GAP: f32 = 15.;
+pub(crate) const SIDEBAR_ACTIVE: f32 = 34.;
+pub(crate) const SIDEBAR_INACTIVE: f32 = 22.;
+pub(crate) const SIDEBAR_GAP: f32 = 5.;
+pub(crate) const SIDEBAR_STEP: f32 = SIDEBAR_INACTIVE + SIDEBAR_GAP;
+pub(crate) const SIDEBAR_SETTINGS_SIZE: f32 = 26.;
+pub(crate) const SIDEBAR_SETTINGS_GAP: f32 = 11.;
 pub(crate) fn expanded_radius(settings: &Settings) -> f32 {
     (EXPANDED_RADIUS + (settings.radius - 21) as f32).clamp(14., 48.)
 }
@@ -334,13 +470,17 @@ pub(crate) fn host_height() -> i32 {
     EXPANDED_HEIGHT
 }
 pub(crate) fn sidebar_settings_y() -> f32 {
-    host_height() as f32 - SIDEBAR_SIZE - 10.
+    host_height() as f32 - SIDEBAR_SETTINGS_SIZE - 10.
 }
 pub(crate) fn sidebar_bottom() -> f32 {
     sidebar_settings_y() - SIDEBAR_SETTINGS_GAP
 }
 pub(crate) fn sidebar_max_scroll(page_count: usize) -> f32 {
-    let content = page_count as f32 * SIDEBAR_STEP - SIDEBAR_GAP;
+    if page_count == 0 {
+        return 0.;
+    }
+    let rest = page_count.saturating_sub(1) as f32;
+    let content = SIDEBAR_ACTIVE + rest * (SIDEBAR_INACTIVE + SIDEBAR_GAP);
     (SIDEBAR_TOP + content - sidebar_bottom()).max(0.)
 }
 pub(crate) fn shell_buffer_height(w: &Window) -> i32 {
@@ -449,7 +589,7 @@ pub(crate) unsafe fn apply_frame(hwnd: HWND, w: &mut Window) {
     } else {
         let now = Instant::now();
         let bar_height = if w.island_style.sample(now) > 0. {
-            taskbar::primary().map(|(_, height)| height)
+            cached_taskbar_height(now)
         } else {
             None
         };
@@ -457,11 +597,17 @@ pub(crate) unsafe fn apply_frame(hwnd: HWND, w: &mut Window) {
     };
     let mut previous = RECT::default();
     let _ = GetWindowRect(hwnd, &mut previous);
-    if previous.left != x
-        || previous.top != y
-        || previous.right - previous.left != width
-        || previous.bottom - previous.top != height
-    {
+    let moved = previous.left != x || previous.top != y;
+    let resized =
+        previous.right - previous.left != width || previous.bottom - previous.top != height;
+    if moved || resized {
+        let mut flags = SWP_NOACTIVATE;
+        if !moved {
+            flags |= SWP_NOMOVE;
+        }
+        if !resized {
+            flags |= SWP_NOSIZE;
+        }
         let _ = SetWindowPos(
             hwnd,
             if w.settings { None } else { Some(HWND_TOPMOST) },
@@ -469,7 +615,7 @@ pub(crate) unsafe fn apply_frame(hwnd: HWND, w: &mut Window) {
             y,
             width,
             height,
-            SWP_NOACTIVATE,
+            flags,
         );
     }
     if !w.settings {
@@ -491,6 +637,21 @@ pub(crate) unsafe fn apply_frame(hwnd: HWND, w: &mut Window) {
     }
     let _ = InvalidateRect(Some(hwnd), None, false);
 }
+fn cached_taskbar_height(now: Instant) -> Option<i32> {
+    thread_local! {
+        static CACHE: RefCell<Option<(Instant, Option<i32>)>> = const { RefCell::new(None) };
+    }
+    CACHE.with(|cell| {
+        if let Some((at, height)) = *cell.borrow()
+            && now.saturating_duration_since(at) < std::time::Duration::from_millis(500)
+        {
+            return height;
+        }
+        let height = unsafe { taskbar::primary().map(|(_, height)| height) };
+        *cell.borrow_mut() = Some((now, height));
+        height
+    })
+}
 pub(crate) fn shell_top(w: &Window, taskbar_height: Option<i32>, now: Instant) -> i32 {
     let height = w.idle_geometry().height;
     let compact = ((101. - height) / (101. - layout::COMPACT_HEIGHT)).clamp(0., 1.);
@@ -506,6 +667,9 @@ pub(crate) fn surface_opacity(w: &Window, s: &Settings) -> u8 {
     }
     if !w.settings && w.expanded && w.page == assistant::PAGE {
         return s.opacity_for(ASSISTANT_OPACITY);
+    }
+    if !w.settings && !w.expanded && w.alpha_shell {
+        return 255;
     }
     s.opacity_for(if w.settings {
         8
@@ -585,7 +749,7 @@ pub(crate) unsafe fn region(hwnd: HWND, w: &Window) {
     let rgn = CreatePolygonRgn(&points, WINDING);
     if w.show_monitor_badges() {
         let badges = monitor::Badges::new(outline);
-        for (x, y, width, height) in [badges.cpu, badges.memory] {
+        for (x, y, width, height) in [badges.net, badges.cpu, badges.memory] {
             let left = w.dpi.physical(x).floor() as i32;
             let top = w.dpi.physical(y).floor() as i32;
             let right = w.dpi.physical(x + width).ceil() as i32;
@@ -635,6 +799,13 @@ impl Window {
 
     pub(crate) fn compact_width(&self, floating: f32) -> f32 {
         layout::compact_activity_width(floating, self.compact_activity_progress)
+    }
+
+    pub(crate) fn idle_glass(&self) -> f32 {
+        if self.settings || !self.alpha_shell {
+            return 0.;
+        }
+        (1. - self.expansion).clamp(0., 1.)
     }
 
     pub(crate) fn idle_geometry(&self) -> shell_policy::Size {
@@ -894,9 +1065,15 @@ pub(crate) unsafe fn action(hwnd: HWND, w: &mut Window, a: Action) {
                 | Action::Reset
                 | Action::SetFocusMinutes(_)
                 | Action::DeleteTask(_)
+                | Action::EditTask(_)
                 | Action::AddTask
                 | Action::TaskPriorityMenu
                 | Action::SetTaskPriority(_)
+                | Action::SelectTaskWorkspace(_)
+                | Action::StartNewWorkspace
+                | Action::StartRenameWorkspace(_)
+                | Action::CancelTaskComposer
+                | Action::DeleteTaskWorkspace(_)
                 | Action::SelectShelfFile(_)
                 | Action::ToggleShelfPreview(_)
                 | Action::ShelfList
@@ -973,7 +1150,11 @@ pub(crate) unsafe fn action(hwnd: HWND, w: &mut Window, a: Action) {
             w.focused = None;
             w.list_offset = 0;
             w.priority_open = false;
+            w.deadline_open = false;
+            w.task_composer = TaskComposer::Add;
+            w.task_due = None;
             w.shelf_detail = false;
+            w.tooltip.hide(hwnd);
             w.shelf_preview_open = false;
             if !w.settings {
                 let max_scroll = sidebar_max_scroll(figma_ui::SIDEBAR_ICONS.len());
@@ -981,7 +1162,7 @@ pub(crate) unsafe fn action(hwnd: HWND, w: &mut Window, a: Action) {
                 let viewport = sidebar_bottom() - SIDEBAR_TOP;
                 w.sidebar_target_scroll = w
                     .sidebar_target_scroll
-                    .clamp(top + SIDEBAR_SIZE - viewport, top)
+                    .clamp(top + SIDEBAR_ACTIVE - viewport, top)
                     .clamp(0., max_scroll);
                 if !w.shared.borrow().data.settings.motion {
                     w.sidebar_scroll = w.sidebar_target_scroll;
@@ -1151,13 +1332,19 @@ pub(crate) unsafe fn action(hwnd: HWND, w: &mut Window, a: Action) {
                 .as_ref()
                 .and_then(|answer| answer.task.clone());
             if let Some(text) = task {
-                w.shared.borrow_mut().data.tasks.push(Task {
+                let mut state = w.shared.borrow_mut();
+                let workspace = state.data.workspace_key(w.task_workspace).to_owned();
+                state.data.tasks.push(Task {
                     text,
                     done: false,
                     due: None,
                     notified: false,
                     priority: 0,
+                    workspace,
+                    remind_minutes: None,
+                    lead_notified: false,
                 });
+                drop(state);
                 if persist(w) {
                     w.assistant.mark_task_saved();
                     let path = w
@@ -1568,6 +1755,11 @@ pub(crate) unsafe fn action(hwnd: HWND, w: &mut Window, a: Action) {
             s.clear_water_alerts();
             w.feedback = Some((3, Instant::now()));
         }
+        Action::SubtractWater(amt) => {
+            let mut s = w.shared.borrow_mut();
+            s.data.water = s.data.water.saturating_sub(amt);
+            w.feedback = Some((3, Instant::now()));
+        }
         Action::ResetWater => {
             let mut s = w.shared.borrow_mut();
             s.data.water = 0;
@@ -1594,14 +1786,33 @@ pub(crate) unsafe fn action(hwnd: HWND, w: &mut Window, a: Action) {
                 .as_ref()
                 .is_some_and(|m| m.snapshot.lock().is_ok_and(|s| s.playing));
             let default_page = if has_music { 0 } else { 2 };
-            let page = w
+            let (page, alert_ws) = w
                 .shared
                 .borrow()
                 .alert
                 .as_ref()
-                .map(|a| a.page)
-                .unwrap_or(default_page);
+                .map(|a| (a.page, a.workspace.clone()))
+                .unwrap_or((default_page, String::new()));
             w.page = page;
+            if page == 4 {
+                w.task_composer = TaskComposer::Add;
+                w.deadline_open = false;
+                w.priority_open = false;
+                w.list_offset = 0;
+                if alert_ws.is_empty() {
+                    w.task_workspace = 0;
+                } else if let Some(pos) = w
+                    .shared
+                    .borrow()
+                    .data
+                    .task_workspaces
+                    .iter()
+                    .position(|ws| ws == &alert_ws)
+                {
+                    w.task_workspace = pos + 1;
+                }
+                w.workspace_reveal = true;
+            }
             w.shared.borrow_mut().dismiss_alert();
             persist(w);
             w.expanded = true;
@@ -1615,9 +1826,40 @@ pub(crate) unsafe fn action(hwnd: HWND, w: &mut Window, a: Action) {
                 s.data.tasks.remove(i);
                 focus::task_deleted(&mut s.data.focus, i);
             }
+            let count = s.data.workspace_task_indices(w.task_workspace).len();
             drop(s);
-            let count = w.shared.borrow().data.tasks.len();
+            if let TaskComposer::EditTask(edit_idx) = w.task_composer {
+                if edit_idx == i {
+                    w.task_composer = TaskComposer::Add;
+                    w.task_due = None;
+                    w.deadline_open = false;
+                    let _ = SetWindowTextW(w.input, w!(""));
+                    sync_inputs(hwnd, w);
+                } else if i < edit_idx {
+                    w.task_composer = TaskComposer::EditTask(edit_idx - 1);
+                }
+            }
             w.list_offset = w.list_offset.min(count.saturating_sub(4));
+        }
+        Action::PickShelfFiles => {
+            if !w.offscreen {
+                let paths = shelf::ui::choose_files(hwnd);
+                if !paths.is_empty() {
+                    let mut s = w.shared.borrow_mut();
+                    for path in paths {
+                        s.data.add_shelf_file(path.to_string_lossy().into_owned());
+                    }
+                    let count = s.data.shelf_files.len();
+                    s.status = "Siap".into();
+                    drop(s);
+                    if count > 0 {
+                        w.shelf_selected = count - 1;
+                        w.list_offset = count.saturating_sub(4);
+                        w.shelf_preview_open = false;
+                    }
+                    w.feedback = Some((5, Instant::now()));
+                }
+            }
         }
         Action::RemoveShelfFile(i) => {
             w.shelf_preview_open = false;
@@ -1703,6 +1945,7 @@ pub(crate) unsafe fn action(hwnd: HWND, w: &mut Window, a: Action) {
         }
         Action::TaskPriorityMenu => {
             let keyboard = w.focused.is_some();
+            w.deadline_open = false;
             w.priority_open = !w.priority_open;
             w.focused = if keyboard && w.priority_open {
                 Some(match w.task_priority {
@@ -1719,21 +1962,311 @@ pub(crate) unsafe fn action(hwnd: HWND, w: &mut Window, a: Action) {
             w.priority_open = false;
             w.focused = None;
         }
+        Action::TaskDeadlineMenu => {
+            w.deadline_open = !w.deadline_open;
+            w.priority_open = false;
+            w.focused = None;
+            if w.deadline_open {
+                use chrono::Datelike;
+                w.deadline_tab = 0;
+                let anchor = w
+                    .task_due
+                    .and_then(|ts| Local.timestamp_opt(ts, 0).single())
+                    .map(|dt| dt.date_naive())
+                    .unwrap_or_else(|| Local::now().date_naive());
+                if let Some(first) = anchor.with_day(1) {
+                    w.deadline_month = first;
+                }
+            }
+        }
+        Action::TaskDeadlineMonth(delta) => {
+            use chrono::Datelike;
+            let next = if delta < 0 {
+                w.deadline_month
+                    .checked_sub_months(chrono::Months::new(delta.unsigned_abs()))
+            } else {
+                w.deadline_month
+                    .checked_add_months(chrono::Months::new(delta as u32))
+            };
+            if let Some(month) = next.filter(|d| (1900..=9998).contains(&d.year())) {
+                w.deadline_month = month;
+            }
+        }
+        Action::PickTaskDeadlineDate(days_ce) => {
+            use chrono::Datelike;
+            if let Some(date) = chrono::NaiveDate::from_num_days_from_ce_opt(days_ce) {
+                let now = Local::now();
+                let today = now.date_naive();
+                if date >= today {
+                    let time = w
+                        .task_due
+                        .and_then(|ts| Local.timestamp_opt(ts, 0).single())
+                        .map(|dt| dt.time())
+                        .unwrap_or_else(|| {
+                            if date == today {
+                                Local
+                                    .timestamp_opt(default_deadline_ts(now.timestamp()), 0)
+                                    .single()
+                                    .map_or_else(
+                                        || chrono::NaiveTime::from_hms_opt(23, 59, 0).unwrap(),
+                                        |dt| dt.time(),
+                                    )
+                            } else {
+                                chrono::NaiveTime::from_hms_opt(9, 0, 0).unwrap()
+                            }
+                        });
+                    let chosen = Local
+                        .from_local_datetime(&date.and_time(time))
+                        .single()
+                        .map(|dt| dt.timestamp());
+                    let next_ts = match chosen {
+                        Some(ts) if ts > now.timestamp() + 60 => ts,
+                        _ if date == today => default_deadline_ts(now.timestamp()),
+                        Some(ts) => ts,
+                        None => default_deadline_ts(now.timestamp()),
+                    };
+                    w.task_due = Some(next_ts);
+                    if let Some(first) = date.with_day(1) {
+                        w.deadline_month = first;
+                    }
+                    sync_inputs(hwnd, w);
+                }
+            }
+        }
+        Action::SetDeadlineTab(tab) => {
+            w.deadline_tab = tab.min(1);
+        }
+        Action::SetTaskDeadlinePreset(preset) => {
+            use chrono::Datelike;
+            let ts = deadline_preset_ts(preset, Local::now().timestamp());
+            w.task_due = Some(ts);
+            if let Some(first) = Local
+                .timestamp_opt(ts, 0)
+                .single()
+                .and_then(|dt| dt.date_naive().with_day(1))
+            {
+                w.deadline_month = first;
+            }
+            sync_inputs(hwnd, w);
+        }
+        Action::AdjustTaskDeadline(delta_min) => {
+            use chrono::Datelike;
+            let now = Local::now().timestamp();
+            let base = w.task_due.unwrap_or_else(|| default_deadline_ts(now));
+            let next = (base + delta_min as i64 * 60).max(now + 60);
+            w.task_due = Some(next);
+            if let Some(first) = Local
+                .timestamp_opt(next, 0)
+                .single()
+                .and_then(|dt| dt.date_naive().with_day(1))
+            {
+                w.deadline_month = first;
+            }
+            sync_inputs(hwnd, w);
+        }
+        Action::SetTaskRemindMinutes(mins) => {
+            w.task_remind_minutes = mins;
+            if w.task_due.is_none() {
+                w.task_due = Some(default_deadline_ts(Local::now().timestamp()));
+                sync_inputs(hwnd, w);
+            }
+        }
+        Action::ClearTaskDeadline => {
+            w.task_due = None;
+            sync_inputs(hwnd, w);
+        }
+        Action::EditTask(index) => {
+            let snapshot = w.shared.borrow().data.tasks.get(index).cloned();
+            if let Some(task) = snapshot {
+                w.task_composer = TaskComposer::EditTask(index);
+                w.task_priority = task.priority;
+                w.task_due = task.due;
+                w.task_remind_minutes = task.remind_minutes.unwrap_or(15);
+                w.priority_open = false;
+                w.deadline_open = false;
+                w.focused = None;
+                let _ = SetWindowTextW(w.input, &HSTRING::from(&task.text));
+                sync_inputs(hwnd, w);
+                if !w.offscreen && !w.input.is_invalid() {
+                    let _ = SetFocus(Some(w.input));
+                    let _ = SendMessageW(
+                        w.input,
+                        windows::Win32::UI::Controls::EM_SETSEL,
+                        Some(WPARAM(0)),
+                        Some(LPARAM(-1)),
+                    );
+                }
+            }
+        }
+        Action::SelectTaskWorkspace(idx) => {
+            let max_idx = w.shared.borrow().data.task_workspaces.len();
+            w.task_workspace = idx.min(max_idx);
+            w.list_offset = 0;
+            w.task_composer = TaskComposer::Add;
+            w.task_due = None;
+            w.deadline_open = false;
+            w.workspace_reveal = true;
+            w.priority_open = false;
+            w.focused = None;
+            let _ = SetWindowTextW(w.input, w!(""));
+            sync_inputs(hwnd, w);
+        }
+        Action::StartNewWorkspace => {
+            w.task_composer = if w.task_composer == TaskComposer::NewWorkspace {
+                TaskComposer::Add
+            } else {
+                TaskComposer::NewWorkspace
+            };
+            w.priority_open = false;
+            w.deadline_open = false;
+            w.task_due = None;
+            w.focused = None;
+            let _ = SetWindowTextW(w.input, w!(""));
+            sync_inputs(hwnd, w);
+            if w.task_composer == TaskComposer::NewWorkspace
+                && !w.offscreen
+                && !w.input.is_invalid()
+            {
+                let _ = SetFocus(Some(w.input));
+            }
+        }
+        Action::StartRenameWorkspace(idx) => {
+            let existing = idx
+                .checked_sub(1)
+                .and_then(|pos| w.shared.borrow().data.task_workspaces.get(pos).cloned());
+            if let Some(name) = existing {
+                w.task_composer = TaskComposer::RenameWorkspace(idx);
+                w.priority_open = false;
+                w.deadline_open = false;
+                w.task_due = None;
+                w.focused = None;
+                let _ = SetWindowTextW(w.input, &HSTRING::from(&name));
+                sync_inputs(hwnd, w);
+                if !w.offscreen && !w.input.is_invalid() {
+                    let _ = SetFocus(Some(w.input));
+                    let _ = SendMessageW(
+                        w.input,
+                        windows::Win32::UI::Controls::EM_SETSEL,
+                        Some(WPARAM(0)),
+                        Some(LPARAM(-1)),
+                    );
+                }
+            }
+        }
+        Action::CancelTaskComposer => {
+            w.task_composer = TaskComposer::Add;
+            w.priority_open = false;
+            w.deadline_open = false;
+            w.task_due = None;
+            w.focused = None;
+            let _ = SetWindowTextW(w.input, w!(""));
+            sync_inputs(hwnd, w);
+        }
+        Action::DeleteTaskWorkspace(idx) => {
+            if w.shared.borrow_mut().data.remove_task_workspace(idx) {
+                w.task_workspace = 0;
+                w.list_offset = 0;
+                w.workspace_scroll = 0.;
+                w.task_composer = TaskComposer::Add;
+                w.task_due = None;
+                w.deadline_open = false;
+                w.priority_open = false;
+                w.focused = None;
+                let _ = SetWindowTextW(w.input, w!(""));
+                sync_inputs(hwnd, w);
+            }
+        }
+        Action::ScrollTaskWorkspaces(dir) => {
+            let step = dir as f32 * 120.;
+            w.workspace_scroll = (w.workspace_scroll + step).clamp(0., w.workspace_scroll_max);
+        }
         Action::AddTask => {
             let input = text_input(w.input);
-            if !input.trim().is_empty() {
-                let (text, due) = parse_task(&input);
-                if text.is_empty() {
-                    return;
+            match w.task_composer {
+                TaskComposer::NewWorkspace => {
+                    let added = w.shared.borrow_mut().data.add_task_workspace(&input);
+                    w.task_composer = TaskComposer::Add;
+                    let _ = SetWindowTextW(w.input, w!(""));
+                    if let Some(idx) = added {
+                        w.task_workspace = idx;
+                        w.list_offset = 0;
+                        w.workspace_reveal = true;
+                        sync_inputs(hwnd, w);
+                        if !w.offscreen && !w.input.is_invalid() {
+                            let _ = SetFocus(Some(w.input));
+                        }
+                    } else {
+                        sync_inputs(hwnd, w);
+                    }
                 }
-                w.shared.borrow_mut().data.tasks.push(Task {
-                    text,
-                    done: false,
-                    due,
-                    notified: false,
-                    priority: w.task_priority,
-                });
-                let _ = SetWindowTextW(w.input, w!(""));
+                TaskComposer::RenameWorkspace(idx) => {
+                    let _ = w
+                        .shared
+                        .borrow_mut()
+                        .data
+                        .rename_task_workspace(idx, &input);
+                    w.task_composer = TaskComposer::Add;
+                    w.workspace_reveal = true;
+                    let _ = SetWindowTextW(w.input, w!(""));
+                    sync_inputs(hwnd, w);
+                }
+                TaskComposer::EditTask(idx) => {
+                    if !input.trim().is_empty() {
+                        let (text, parsed_due) = parse_task(&input);
+                        if text.is_empty() {
+                            return;
+                        }
+                        let final_due = parsed_due.or(w.task_due);
+                        let remind_minutes = final_due.map(|_| w.task_remind_minutes);
+                        let mut s = w.shared.borrow_mut();
+                        if let Some(task) = s.data.tasks.get_mut(idx) {
+                            let timing_changed =
+                                task.due != final_due || task.remind_minutes != remind_minutes;
+                            task.text = text;
+                            task.priority = w.task_priority;
+                            task.due = final_due;
+                            task.remind_minutes = remind_minutes;
+                            if timing_changed {
+                                task.notified = false;
+                                task.lead_notified = false;
+                            }
+                        }
+                        drop(s);
+                    }
+                    w.task_composer = TaskComposer::Add;
+                    w.task_due = None;
+                    w.deadline_open = false;
+                    w.priority_open = false;
+                    let _ = SetWindowTextW(w.input, w!(""));
+                    sync_inputs(hwnd, w);
+                }
+                TaskComposer::Add => {
+                    if !input.trim().is_empty() {
+                        let (text, parsed_due) = parse_task(&input);
+                        if text.is_empty() {
+                            return;
+                        }
+                        let final_due = parsed_due.or(w.task_due);
+                        let remind_minutes = final_due.map(|_| w.task_remind_minutes);
+                        let mut s = w.shared.borrow_mut();
+                        let workspace = s.data.workspace_key(w.task_workspace).to_owned();
+                        s.data.tasks.push(Task {
+                            text,
+                            done: false,
+                            due: final_due,
+                            notified: false,
+                            priority: w.task_priority,
+                            workspace,
+                            remind_minutes,
+                            lead_notified: false,
+                        });
+                        drop(s);
+                        w.task_due = None;
+                        w.deadline_open = false;
+                        let _ = SetWindowTextW(w.input, w!(""));
+                        sync_inputs(hwnd, w);
+                    }
+                }
             }
         }
         Action::AddEvent => {
@@ -1892,11 +2425,14 @@ pub(crate) unsafe fn action(hwnd: HWND, w: &mut Window, a: Action) {
             | Action::ExtendFocus
             | Action::Drink
             | Action::DrinkAmount(_)
+            | Action::SubtractWater(_)
             | Action::ResetWater
             | Action::ToggleTask(_)
             | Action::DeleteTask(_)
             | Action::AddTask
+            | Action::DeleteTaskWorkspace(_)
             | Action::DeleteEvent(_)
+            | Action::PickShelfFiles
             | Action::RemoveShelfFile(_)
             | Action::ClearShelfFiles
     ) {
@@ -2045,9 +2581,14 @@ pub(crate) unsafe extern "system" fn wndproc(
                 27 => {
                     if !w.settings && w.page == 0 && w.spotify_search.open && w.expanded {
                         action(hwnd, w, Action::SpotifySearchPanel);
+                    } else if w.deadline_open {
+                        w.deadline_open = false;
+                        let _ = InvalidateRect(Some(hwnd), None, false);
                     } else if w.priority_open {
                         w.priority_open = false;
                         let _ = InvalidateRect(Some(hwnd), None, false);
+                    } else if !w.settings && w.page == 4 && w.task_composer != TaskComposer::Add {
+                        action(hwnd, w, Action::CancelTaskComposer);
                     } else if w.settings {
                         let _ = DestroyWindow(hwnd);
                     } else {
@@ -2071,6 +2612,7 @@ pub(crate) unsafe extern "system" fn wndproc(
             if hit_test == HTCLIENT as i16 {
                 let (x, y) = w.pointer;
                 let hand = w.scrubbing.is_some()
+                    || w.workspace_drag.is_some()
                     || w.hits
                         .iter()
                         .any(|h| x >= h.x && x < h.x + h.w && y >= h.y && y < h.y + h.h);
@@ -2086,6 +2628,7 @@ pub(crate) unsafe extern "system" fn wndproc(
             // The outline marks keyboard navigation, not pointer dragging.
             w.focused = None;
             w.pressed = true;
+            w.tooltip.hide(hwnd);
             let _ = InvalidateRect(Some(hwnd), None, false);
             let (x, y) = w.mouse_point(lp);
             w.pointer = (x, y);
@@ -2113,6 +2656,14 @@ pub(crate) unsafe extern "system" fn wndproc(
                 let _ = InvalidateRect(Some(hwnd), None, false);
                 return LRESULT(0);
             }
+            if !w.settings && w.expanded && w.page == 4 && w.workspace_scroll_max > 0.5 {
+                let (rx, ry, rw, rh) = w.workspace_rail;
+                if x >= rx && x < rx + rw && y >= ry && y < ry + rh {
+                    w.workspace_drag = Some((x, w.workspace_scroll, false));
+                    let _ = SetCapture(hwnd);
+                    return LRESULT(0);
+                }
+            }
             LRESULT(0)
         }
         WM_MOUSEMOVE => {
@@ -2120,6 +2671,18 @@ pub(crate) unsafe extern "system" fn wndproc(
             if p != w.pointer {
                 w.pointer = p;
                 let _ = InvalidateRect(Some(hwnd), None, false);
+            }
+            if let Some((start_x, start_scroll, ref mut moved)) = w.workspace_drag {
+                let dx = p.0 - start_x;
+                if dx.abs() >= 5 {
+                    *moved = true;
+                }
+                if *moved {
+                    w.workspace_scroll =
+                        (start_scroll - dx as f32).clamp(0., w.workspace_scroll_max);
+                    let _ = InvalidateRect(Some(hwnd), None, false);
+                    return LRESULT(0);
+                }
             }
             if let Some((hit_x, hit_w)) = w.volume_drag {
                 spotify_volume_to(w, p.0, hit_x, hit_w);
@@ -2136,6 +2699,7 @@ pub(crate) unsafe extern "system" fn wndproc(
                     update_policy(hwnd, w);
                 }
             }
+            sync_tooltip(hwnd, w);
             let mut tracking = TRACKMOUSEEVENT {
                 cbSize: std::mem::size_of::<TRACKMOUSEEVENT>() as u32,
                 dwFlags: TME_LEAVE,
@@ -2148,6 +2712,7 @@ pub(crate) unsafe extern "system" fn wndproc(
         0x02A3 => {
             w.pressed = false;
             w.pointer = (-1, -1);
+            w.tooltip.hide(hwnd);
             if !w.settings {
                 w.hover_tick = Some(Instant::now());
             }
@@ -2181,6 +2746,15 @@ pub(crate) unsafe extern "system" fn wndproc(
             LRESULT(w.input_brush.0 as isize)
         }
         m if m == WM_APP + 7 => {
+            if wp.0 == 27 && !w.settings && w.page == 4 {
+                if w.deadline_open {
+                    w.deadline_open = false;
+                    let _ = InvalidateRect(Some(hwnd), None, false);
+                } else if w.task_composer != TaskComposer::Add {
+                    action(hwnd, w, Action::CancelTaskComposer);
+                }
+                return LRESULT(0);
+            }
             action(
                 hwnd,
                 w,
@@ -2297,14 +2871,50 @@ pub(crate) unsafe extern "system" fn wndproc(
             action(hwnd, w, Action::FocusTaskScroll(-i32::from(delta.signum())));
             LRESULT(0)
         }
-        WM_MOUSEWHEEL if w.expanded && w.page == 4 => {
-            let count = w.shared.borrow().data.tasks.len();
+        WM_MOUSEWHEEL | 0x020E if w.expanded && w.page == 4 => {
             let delta = ((wp.0 >> 16) as u16) as i16;
-            begin_transition(w, false, motion::CONTENT);
-            if delta < 0 {
-                w.list_offset = (w.list_offset + 1).min(count.saturating_sub(4));
+            let mut pt = POINT {
+                x: (lp.0 as u16) as i16 as i32,
+                y: ((lp.0 >> 16) as u16) as i16 as i32,
+            };
+            let (px, py) = if ScreenToClient(hwnd, &mut pt).as_bool() {
+                let mapped = w.dpi.point(pt.x, pt.y);
+                w.pointer = mapped;
+                mapped
             } else {
-                w.list_offset = w.list_offset.saturating_sub(1);
+                w.pointer
+            };
+            let width = w.shared.borrow().data.settings.width;
+            if w.deadline_open && input::deadline_popup(width).contains(px, py) {
+                if msg == WM_MOUSEWHEEL && delta != 0 {
+                    action(
+                        hwnd,
+                        w,
+                        Action::TaskDeadlineMonth(if delta < 0 { 1 } else { -1 }),
+                    );
+                }
+                let _ = InvalidateRect(Some(hwnd), None, false);
+                return LRESULT(0);
+            }
+            if msg == 0x020E {
+                w.workspace_scroll = (w.workspace_scroll + (delta as f32 / 120.) * 64.)
+                    .clamp(0., w.workspace_scroll_max);
+            } else if py < 62 || GetKeyState(VK_SHIFT.0 as i32) < 0 {
+                w.workspace_scroll = (w.workspace_scroll - (delta as f32 / 120.) * 64.)
+                    .clamp(0., w.workspace_scroll_max);
+            } else {
+                let count = w
+                    .shared
+                    .borrow()
+                    .data
+                    .workspace_task_indices(w.task_workspace)
+                    .len();
+                begin_transition(w, false, motion::CONTENT);
+                if delta < 0 {
+                    w.list_offset = (w.list_offset + 1).min(count.saturating_sub(4));
+                } else {
+                    w.list_offset = w.list_offset.saturating_sub(1);
+                }
             }
             let _ = InvalidateRect(Some(hwnd), None, false);
             LRESULT(0)
@@ -2435,6 +3045,12 @@ pub(crate) unsafe extern "system" fn wndproc(
             PostQuitMessage(0);
             LRESULT(0)
         }
+        WM_TIMER if wp.0 == tooltip::TIMER_ID => {
+            if w.tooltip.on_timer(hwnd, Instant::now()) {
+                let _ = InvalidateRect(Some(hwnd), None, false);
+            }
+            LRESULT(0)
+        }
         WM_HOTKEY => {
             w.expanded = !w.expanded;
             let mode = if w.expanded {
@@ -2466,6 +3082,16 @@ pub(crate) unsafe extern "system" fn wndproc(
                     return LRESULT(0);
                 }
             }
+            if w.deadline_open {
+                let width = w.shared.borrow().data.settings.width;
+                if !input::deadline_popup(width).contains(x, y)
+                    && !input::task_deadline_button(width, w.task_due.is_some()).contains(x, y)
+                {
+                    w.deadline_open = false;
+                    let _ = InvalidateRect(Some(hwnd), None, false);
+                    return LRESULT(0);
+                }
+            }
             if let Some((hit_x, hit_w)) = w.volume_drag.take() {
                 let _ = ReleaseCapture();
                 spotify_volume_to(w, x, hit_x, hit_w);
@@ -2483,6 +3109,13 @@ pub(crate) unsafe extern "system" fn wndproc(
                 let _ = InvalidateRect(Some(hwnd), None, false);
                 return LRESULT(0);
             }
+            if let Some((_, _, moved)) = w.workspace_drag.take() {
+                let _ = ReleaseCapture();
+                if moved {
+                    let _ = InvalidateRect(Some(hwnd), None, false);
+                    return LRESULT(0);
+                }
+            }
             if let Some(h) = w
                 .hits
                 .iter()
@@ -2494,7 +3127,20 @@ pub(crate) unsafe extern "system" fn wndproc(
                     let _ = InvalidateRect(Some(hwnd), None, false);
                 }
             } else if !w.settings {
-                if input::focus_at(w, x, y) || w.spotify_search_contains(x, y) {
+                let width = w.shared.borrow().data.settings.width;
+                let in_ws_rail = w.expanded && w.page == 4 && {
+                    let (rx, ry, rw, rh) = w.workspace_rail;
+                    x >= rx && x < rx + rw && y >= ry && y < ry + rh
+                };
+                let in_deadline = w.expanded
+                    && w.page == 4
+                    && w.deadline_open
+                    && input::deadline_popup(width).contains(x, y);
+                if in_ws_rail
+                    || in_deadline
+                    || input::focus_at(w, x, y)
+                    || w.spotify_search_contains(x, y)
+                {
                     return LRESULT(0);
                 }
                 w.expanded = !w.expanded;
@@ -2515,6 +3161,7 @@ pub(crate) unsafe extern "system" fn wndproc(
             w.pressed = false;
             w.scrubbing = None;
             w.volume_drag = None;
+            w.workspace_drag = None;
             let _ = InvalidateRect(Some(hwnd), None, false);
             LRESULT(0)
         }
@@ -2563,6 +3210,7 @@ pub(crate) unsafe extern "system" fn wndproc(
                     is_water: true,
                     page: 3,
                     url: String::new(),
+                    workspace: String::new(),
                 });
             }
             let alert = !alerts.is_empty();
@@ -2572,7 +3220,7 @@ pub(crate) unsafe extern "system" fn wndproc(
             if alert {
                 s.status = "Ada pengingat. Ambil jeda sebentar.".into();
                 if s.data.settings.sound && !w.offscreen {
-                    let _ = MessageBeep(MB_OK);
+                    let _ = MessageBeep(MB_ICONASTERISK);
                 }
                 let _ = s.data.save(&s.store);
                 changed = true;
@@ -2637,6 +3285,7 @@ pub(crate) unsafe extern "system" fn wndproc(
             }
             let _ = KillTimer(Some(hwnd), 1);
             let _ = KillTimer(Some(hwnd), 2);
+            w.tooltip.hide(hwnd);
             let _ = UnregisterHotKey(Some(hwnd), 1);
             SetWindowLongPtrW(hwnd, GWLP_USERDATA, 0);
             if !w.input_brush.is_invalid() {
@@ -2754,6 +3403,21 @@ pub(crate) unsafe fn create(
         scrubbing: None,
         volume_drag: None,
         task_priority: 0,
+        task_workspace: 0,
+        task_composer: TaskComposer::Add,
+        task_due: None,
+        task_remind_minutes: 15,
+        deadline_open: false,
+        deadline_month: {
+            use chrono::Datelike;
+            Local::now().date_naive().with_day(1).unwrap()
+        },
+        deadline_tab: 0,
+        workspace_scroll: 0.,
+        workspace_scroll_max: 0.,
+        workspace_rail: (0, 0, 0, 0),
+        workspace_drag: None,
+        workspace_reveal: false,
         focus_task_menu: false,
         focus_task_offset: 0,
         sidebar_scroll: 0.,
@@ -2767,6 +3431,7 @@ pub(crate) unsafe fn create(
         feedback: None,
         water_fill: -1.,
         shelf_detail: false,
+        tooltip: tooltip::State::default(),
     });
     let raw = Box::into_raw(w);
     trace("create: hwnd");
@@ -2941,8 +3606,13 @@ pub(crate) unsafe extern "system" fn edit_proc(
                     return LRESULT(0);
                 }
             }
+            if matches!(msg, WM_MOUSEWHEEL | 0x020E) {
+                let _ = SendMessageW(parent, msg, Some(wp), Some(lp));
+                return LRESULT(0);
+            }
             if msg == WM_LBUTTONDOWN && (*ptr).page == 4 {
                 (*ptr).priority_open = false;
+                (*ptr).deadline_open = false;
                 let _ = InvalidateRect(Some(parent), None, false);
             }
             if msg == WM_SETFOCUS || msg == WM_KILLFOCUS {
@@ -2966,11 +3636,31 @@ pub(crate) unsafe extern "system" fn edit_proc(
                     return LRESULT(0);
                 }
             }
+            if msg == WM_KEYDOWN
+                && wp.0 == 27
+                && !(*ptr).settings
+                && (*ptr).page == 4
+                && ((*ptr).deadline_open || (*ptr).task_composer != TaskComposer::Add)
+                && hwnd == (*ptr).input
+            {
+                let _ = PostMessageW(Some(parent), WM_APP + 7, WPARAM(27), LPARAM(0));
+                return LRESULT(0);
+            }
+            if msg == WM_CHAR
+                && wp.0 == 27
+                && !(*ptr).settings
+                && (*ptr).page == 4
+                && hwnd == (*ptr).input
+            {
+                return LRESULT(0);
+            }
             if msg == WM_KEYDOWN && wp.0 == 9 && (*ptr).page == 4 {
-                (*ptr).focused = (*ptr)
-                    .hits
-                    .iter()
-                    .position(|hit| matches!(hit.action, Action::TaskPriorityMenu));
+                (*ptr).focused = (*ptr).hits.iter().position(|hit| {
+                    matches!(
+                        hit.action,
+                        Action::TaskPriorityMenu | Action::CancelTaskComposer
+                    )
+                });
                 let _ = SetFocus(Some(parent));
                 let _ = InvalidateRect(Some(parent), None, false);
                 return LRESULT(0);
@@ -3040,14 +3730,13 @@ pub(crate) unsafe extern "system" fn edit_proc(
                 let _ = PostMessageW(Some(parent), WM_APP + 7, WPARAM(0), LPARAM(0));
                 return LRESULT(0);
             }
-            if msg == WM_CHAR && wp.0 == 13 && assistant_field {
+            if msg == WM_CHAR && wp.0 == 13 {
                 return LRESULT(0);
             }
-            let result = CallWindowProcW((*ptr).input_proc, hwnd, msg, wp, lp);
             if (*ptr).alpha_shell {
-                input::refresh_opaque(hwnd, msg);
+                return input::call_opaque(hwnd, (*ptr).input_proc, msg, wp, lp);
             }
-            return result;
+            return CallWindowProcW((*ptr).input_proc, hwnd, msg, wp, lp);
         }
     }
     DefWindowProcW(hwnd, msg, wp, lp)

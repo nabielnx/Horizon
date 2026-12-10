@@ -32,6 +32,10 @@ pub(super) unsafe fn paint_opaque(edit: HWND, original: WNDPROC) -> bool {
         if GetClientRect(edit, &mut client).is_err() {
             return false;
         }
+        let focused = GetFocus() == edit;
+        if focused {
+            let _ = HideCaret(Some(edit));
+        }
         let mut paint = PAINTSTRUCT::default();
         let dc = BeginPaint(edit, &mut paint);
         let mut buffered_dc = HDC::default();
@@ -49,24 +53,31 @@ pub(super) unsafe fn paint_opaque(edit: HWND, original: WNDPROC) -> bool {
             let _ = EndBufferedPaint(buffer, true);
         }
         let _ = EndPaint(edit, &paint);
+        if focused {
+            let _ = ShowCaret(Some(edit));
+        }
         true
     }
 }
 
-/// Some EDIT operations draw directly before invalidating. Repaint through the
-/// opaque buffer before returning to composition, including drag selection.
-pub(super) unsafe fn refresh_opaque(edit: HWND, message: u32) {
+/// Prevent native EDIT from painting zero-alpha GDI pixels directly to the
+/// extended DWM surface during rapid typing, selection, or IME updates.
+/// Every visible change is routed atomically through `paint_opaque`.
+pub(super) unsafe fn call_opaque(
+    edit: HWND,
+    original: WNDPROC,
+    msg: u32,
+    wp: WPARAM,
+    lp: LPARAM,
+) -> LRESULT {
     use windows::Win32::UI::Controls::{EM_REPLACESEL, EM_SETSEL};
-    if matches!(
-        message,
+    const WM_IME_ENDCOMPOSITION: u32 = 0x010E;
+    const WM_IME_COMPOSITION: u32 = 0x010F;
+    let suppress_direct_gdi = matches!(
+        msg,
         WM_CHAR
+            | WM_UNICHAR
             | WM_KEYDOWN
-            | WM_KEYUP
-            | WM_LBUTTONDOWN
-            | WM_LBUTTONUP
-            | WM_MOUSEMOVE
-            | WM_SETFOCUS
-            | WM_KILLFOCUS
             | WM_SETTEXT
             | WM_CUT
             | WM_CLEAR
@@ -75,18 +86,32 @@ pub(super) unsafe fn refresh_opaque(edit: HWND, message: u32) {
             | WM_HSCROLL
             | EM_SETSEL
             | EM_REPLACESEL
-    ) {
-        unsafe {
+            | WM_LBUTTONDOWN
+            | WM_LBUTTONDBLCLK
+            | WM_LBUTTONUP
+            | WM_IME_COMPOSITION
+            | WM_IME_ENDCOMPOSITION
+    ) || (msg == WM_MOUSEMOVE && (wp.0 & 1) != 0);
+    unsafe {
+        if suppress_direct_gdi {
+            CallWindowProcW(original, edit, WM_SETREDRAW, WPARAM(0), LPARAM(0));
+            let result = CallWindowProcW(original, edit, msg, wp, lp);
+            CallWindowProcW(original, edit, WM_SETREDRAW, WPARAM(1), LPARAM(0));
             let _ = InvalidateRect(Some(edit), None, false);
-            let _ = UpdateWindow(edit);
+            return result;
         }
+        let result = CallWindowProcW(original, edit, msg, wp, lp);
+        if matches!(msg, WM_SETFOCUS | WM_KILLFOCUS | WM_ENABLE) {
+            let _ = InvalidateRect(Some(edit), None, false);
+        }
+        result
     }
 }
 
-pub(super) const FIELD: u32 = 0x12151a;
-pub(super) const FIELD_COLORREF: COLORREF = COLORREF(0x001a1512);
-pub(super) const TASK_FIELD: u32 = 0x181b20;
-pub(super) const TASK_FIELD_COLORREF: COLORREF = COLORREF(0x00201b18);
+pub(super) const FIELD: u32 = 0x141820;
+pub(super) const FIELD_COLORREF: COLORREF = COLORREF(0x00201814);
+pub(super) const TASK_FIELD: u32 = 0x141820;
+pub(super) const TASK_FIELD_COLORREF: COLORREF = COLORREF(0x00201814);
 pub(super) const TEXT_COLORREF: COLORREF = COLORREF(0x00f6f4f2);
 
 #[derive(Clone, Copy, Debug, PartialEq)]
@@ -180,6 +205,45 @@ pub(super) fn task_bounds(width: i32) -> Bounds {
         height: 38,
     }
 }
+pub(super) fn task_deadline_button(width: i32, has_deadline: bool) -> Bounds {
+    let field = task_bounds(width);
+    let btn_w = if has_deadline && field.width >= 260 {
+        66
+    } else {
+        28
+    };
+    Bounds {
+        x: field.x + field.width - btn_w - 5,
+        y: field.y + 5,
+        width: btn_w,
+        height: 28,
+    }
+}
+pub(super) fn task_input_box(width: i32, show_deadline: bool, has_deadline: bool) -> Bounds {
+    let field = task_bounds(width);
+    if !show_deadline {
+        return field;
+    }
+    let btn = task_deadline_button(width, has_deadline);
+    Bounds {
+        x: field.x,
+        y: field.y,
+        width: (btn.x - field.x).max(40),
+        height: field.height,
+    }
+}
+pub(super) fn deadline_popup(width: i32) -> Bounds {
+    let field = task_bounds(width);
+    let pop_w = if width >= 480 { 384 } else { 260 };
+    let pop_h = 194;
+    let max_x = (width - 18 - pop_w).max(70);
+    Bounds {
+        x: (field.x + field.width - pop_w).clamp(70, max_x),
+        y: field.y - pop_h - 8,
+        width: pop_w,
+        height: pop_h,
+    }
+}
 pub(super) fn priority_pill(width: i32) -> Bounds {
     let (_, summary) = task_columns(width);
     Bounds {
@@ -234,7 +298,7 @@ pub(super) unsafe fn place(edit: HWND, bounds: Bounds, visible: bool, dpi: dpi::
                 true,
             );
             let _ = ShowWindow(edit, SW_SHOW);
-            let _ = InvalidateRect(Some(edit), None, true);
+            let _ = InvalidateRect(Some(edit), None, false);
         } else {
             let _ = ShowWindow(edit, SW_HIDE);
             let _ = MoveWindow(edit, -2000, -2000, 10, 10, false);
@@ -278,7 +342,7 @@ fn fields(w: &Window) -> [Option<(HWND, Bounds)>; 4] {
 }
 
 pub(super) unsafe fn draw_fields(c: &Canvas, w: &Window) {
-    if !w.settings && matches!(w.page, 0 | 4) {
+    if !w.settings && matches!(w.page, 0 | 4 | assistant::PAGE) {
         return;
     }
     unsafe {
@@ -379,6 +443,80 @@ mod tests {
                 assert!(field.x + field.width <= ((572. + extra) * scale).ceil() as i32);
                 assert!(field.y + field.height < 226);
             }
+        }
+    }
+    #[test]
+    fn opaque_edit_typing_updates_text_and_caret_position() {
+        use windows::Win32::System::LibraryLoader::GetModuleHandleW;
+        use windows::Win32::UI::Controls::EM_GETSEL;
+        unsafe {
+            let _bp = BufferedPainting::new().unwrap();
+            let instance = GetModuleHandleW(None).unwrap();
+            let parent = CreateWindowExW(
+                WINDOW_EX_STYLE(0),
+                w!("STATIC"),
+                w!(""),
+                WS_POPUP,
+                -20000,
+                -20000,
+                320,
+                60,
+                None,
+                None,
+                Some(instance.into()),
+                None,
+            )
+            .unwrap();
+            let edit = CreateWindowExW(
+                WINDOW_EX_STYLE(0),
+                w!("EDIT"),
+                w!(""),
+                style() | WS_VISIBLE,
+                10,
+                10,
+                280,
+                28,
+                Some(parent),
+                None,
+                Some(instance.into()),
+                None,
+            )
+            .unwrap();
+            let orig_ptr = GetWindowLongPtrW(edit, GWLP_WNDPROC);
+            let orig: WNDPROC = std::mem::transmute::<isize, WNDPROC>(orig_ptr);
+            let _ = ShowWindow(parent, SW_SHOWNOACTIVATE);
+            let _ = SetFocus(Some(edit));
+            let mut before = POINT::default();
+            let _ = GetCaretPos(&mut before);
+            for ch in "Horizon".encode_utf16() {
+                call_opaque(edit, orig, WM_CHAR, WPARAM(ch as usize), LPARAM(1));
+            }
+            let _ = paint_opaque(edit, orig);
+            let mut after_type = POINT::default();
+            let _ = GetCaretPos(&mut after_type);
+            let mut start = 0u32;
+            let mut end = 0u32;
+            SendMessageW(
+                edit,
+                EM_GETSEL,
+                Some(WPARAM(&mut start as *mut u32 as usize)),
+                Some(LPARAM(&mut end as *mut u32 as isize)),
+            );
+            assert_eq!((start, end), (7, 7));
+            assert_eq!(text_input(edit), "Horizon");
+            assert!(after_type.x > before.x);
+            call_opaque(
+                edit,
+                orig,
+                WM_KEYDOWN,
+                WPARAM(VK_LEFT.0 as usize),
+                LPARAM(1),
+            );
+            let _ = paint_opaque(edit, orig);
+            let mut after_left = POINT::default();
+            let _ = GetCaretPos(&mut after_left);
+            assert!(after_left.x < after_type.x);
+            let _ = DestroyWindow(parent);
         }
     }
 }

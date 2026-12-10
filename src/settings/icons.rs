@@ -1,8 +1,8 @@
 use crate::render::Canvas;
 
-pub fn draw(c: &Canvas, index: usize, x: f32, y: f32, size: f32) {
+pub fn draw(c: &Canvas, index: usize, x: f32, y: f32, size: f32, tint: u32) {
     let icon = [
-        "sparkles",
+        "sliders-horizontal",
         "settings-gear",
         "timer",
         "drop",
@@ -10,7 +10,7 @@ pub fn draw(c: &Canvas, index: usize, x: f32, y: f32, size: f32) {
         "bell",
         "copy",
         "info",
-        "sparkles",
+        "chat-bubble",
     ][index.min(8)];
-    c.icon_centered(icon, (x, y, size, size), size * 0.85);
+    c.icon_centered_tinted(icon, (x, y, size, size), size * 0.82, tint);
 }

@@ -36,8 +36,10 @@ mod spotify;
 use spotify::ui as spotify_ui;
 use spotify_ui::{spotify_search_action, spotify_search_update};
 mod startup;
+mod surface;
 mod taskbar;
 mod tasks_ui;
+mod tooltip;
 mod ui;
 use chrono::{Local, TimeZone};
 use model::*;
@@ -262,7 +264,8 @@ fn run() -> Result<()> {
             state.expansion = 1.;
             state.peek = 1.;
             shared.borrow_mut().data.water = 1250;
-            for page in 0..6 {
+            state.monitor.populate_now();
+            for page in [0, 1, 2, 3, 4, 5, assistant::PAGE, monitor::PAGE] {
                 state.page = page;
                 let settings = state.shared.borrow().data.settings.clone();
                 state.canvas = Some(Canvas::image(settings.width as u32, host_height() as u32)?);
@@ -316,6 +319,70 @@ fn run() -> Result<()> {
                 .as_ref()
                 .ok_or_else(|| Error::new(E_FAIL, "No paused canvas"))?
                 .save_bmp(std::path::Path::new("artifacts/previews/paused.bmp"))?;
+            {
+                let prev_monitor = shared.borrow().data.settings.monitor_in_compact;
+                let prev_island = shared.borrow().data.settings.dynamic_island;
+                shared.borrow_mut().data.settings.monitor_in_compact = true;
+                shared.borrow_mut().data.settings.dynamic_island = true;
+                state.expanded = false;
+                state.expansion = 0.;
+                state.peek = 0.;
+                state.mode = shell_policy::Mode::Compact;
+                state.idle_transition = None;
+                state.island_style = motion::Tween::new(1., Instant::now());
+                let preview_dpi = dpi::Scale::new(192);
+                let prev_dpi = state.dpi;
+                state.dpi = preview_dpi;
+                let width = state.client_width(&shared.borrow().data.settings);
+                state.canvas = Some(Canvas::image_at_dpi(
+                    preview_dpi.px(width) as u32,
+                    preview_dpi.px(layout::COMPACT_BUFFER_HEIGHT as i32) as u32,
+                    preview_dpi,
+                )?);
+                state.paint()?;
+                state
+                    .canvas
+                    .as_ref()
+                    .ok_or_else(|| Error::new(E_FAIL, "No compact canvas"))?
+                    .save_bmp(std::path::Path::new(
+                        "artifacts/previews/compact-badges.bmp",
+                    ))?;
+                state.dpi = prev_dpi;
+                shared.borrow_mut().data.settings.monitor_in_compact = prev_monitor;
+                shared.borrow_mut().data.settings.dynamic_island = prev_island;
+            }
+            {
+                let prev_monitor = shared.borrow().data.settings.monitor_in_compact;
+                let prev_island = shared.borrow().data.settings.dynamic_island;
+                shared.borrow_mut().data.settings.monitor_in_compact = true;
+                shared.borrow_mut().data.settings.dynamic_island = true;
+                state.expanded = false;
+                state.expansion = 0.;
+                state.peek = 0.;
+                state.mode = shell_policy::Mode::Compact;
+                state.idle_transition = None;
+                state.island_style = motion::Tween::new(1., Instant::now());
+                let preview_dpi = dpi::Scale::new(192);
+                let prev_dpi = state.dpi;
+                state.dpi = preview_dpi;
+                let width = state.client_width(&shared.borrow().data.settings);
+                state.canvas = Some(Canvas::image_at_dpi(
+                    preview_dpi.px(width) as u32,
+                    preview_dpi.px(layout::COMPACT_BUFFER_HEIGHT as i32) as u32,
+                    preview_dpi,
+                )?);
+                state.paint()?;
+                state
+                    .canvas
+                    .as_ref()
+                    .ok_or_else(|| Error::new(E_FAIL, "No compact canvas"))?
+                    .save_bmp(std::path::Path::new(
+                        "artifacts/previews/compact-badges.bmp",
+                    ))?;
+                state.dpi = prev_dpi;
+                shared.borrow_mut().data.settings.monitor_in_compact = prev_monitor;
+                shared.borrow_mut().data.settings.dynamic_island = prev_island;
+            }
             let dialog = create(shared.clone(), true, true)?;
             let state = &mut *(GetWindowLongPtrW(dialog, GWLP_USERDATA) as *mut Window);
             for page in 0..=assistant::SETTINGS_PAGE {
@@ -467,7 +534,12 @@ fn run() -> Result<()> {
                     root
                 };
                 GetLayeredWindowAttributes(target, None, Some(&mut alpha), None)?;
-                if alpha != expected {
+                let expected_hwnd = if matches!(surface, 6 | 7) && root_state.alpha_shell {
+                    255
+                } else {
+                    expected
+                };
+                if alpha != expected_hwnd {
                     return Err(Error::new(
                         E_FAIL,
                         "Independent surface opacity was not applied",

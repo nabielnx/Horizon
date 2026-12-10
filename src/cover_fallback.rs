@@ -223,12 +223,49 @@ pub fn lookup(job: &Job, alive: &impl Fn() -> bool) -> Result<Artwork, String> {
         crate::lyrics::artwork_get(host, path, limit, alive).map_err(|error| error.to_string())
     })
 }
+pub struct Mailbox {
+    slot: Mutex<(Option<Job>, bool)>,
+    wake: std::sync::Condvar,
+}
+impl Mailbox {
+    fn new() -> Arc<Self> {
+        Arc::new(Self {
+            slot: Mutex::new((None, false)),
+            wake: std::sync::Condvar::new(),
+        })
+    }
+    pub fn replace(&self, job: Job) {
+        if let Ok(mut guard) = self.slot.lock() {
+            guard.0 = Some(job);
+            self.wake.notify_one();
+        }
+    }
+    fn recv(&self) -> Option<Job> {
+        let mut guard = self.slot.lock().ok()?;
+        loop {
+            if let Some(job) = guard.0.take() {
+                return Some(job);
+            }
+            if guard.1 {
+                return None;
+            }
+            guard = self.wake.wait(guard).ok()?;
+        }
+    }
+    pub fn close(&self) {
+        if let Ok(mut guard) = self.slot.lock() {
+            guard.1 = true;
+            self.wake.notify_all();
+        }
+    }
+}
 pub fn worker(
     state: Arc<Mutex<Track>>,
     enabled: Arc<AtomicBool>,
     wake: mpsc::Sender<Command>,
-) -> (mpsc::SyncSender<Job>, mpsc::Receiver<Completed>) {
-    let (send, jobs) = mpsc::sync_channel::<Job>(1);
+) -> (Arc<Mailbox>, mpsc::Receiver<Completed>) {
+    let mailbox = Mailbox::new();
+    let jobs = mailbox.clone();
     let (results, done) = mpsc::channel();
     std::thread::spawn(move || {
         let _ = unsafe {
@@ -239,7 +276,7 @@ pub fn worker(
         };
         let mut cache = std::collections::VecDeque::<(String, Artwork)>::new();
         let mut next_network = std::time::Instant::now();
-        while let Ok(job) = jobs.recv() {
+        while let Some(job) = jobs.recv() {
             let alive = || {
                 enabled.load(Ordering::Relaxed)
                     && state.lock().is_ok_and(|t| {
@@ -255,7 +292,7 @@ pub fn worker(
             } else if std::time::Instant::now() < next_network {
                 Err("Catalogue cooldown".into())
             } else {
-                next_network = std::time::Instant::now() + std::time::Duration::from_secs(4);
+                next_network = std::time::Instant::now() + std::time::Duration::from_millis(1500);
                 let result = lookup(&job, &alive);
                 if let Ok(art) = &result {
                     while !cache.is_empty()
@@ -283,7 +320,7 @@ pub fn worker(
             let _ = wake.send(Command::CoverReady);
         }
     });
-    (send, done)
+    (mailbox, done)
 }
 
 #[cfg(test)]
