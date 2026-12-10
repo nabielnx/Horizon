@@ -24,7 +24,9 @@ try {
     foreach ($file in @('README.md', 'LICENSE', 'THIRD_PARTY_NOTICES.md', 'PRIVACY.md')) {
         Copy-Item -LiteralPath $file -Destination $packageDir
     }
-    Copy-Item -LiteralPath 'assets/fonts' -Destination $packageDir -Recurse -Force
+    $fontsDir = Join-Path $packageDir 'fonts'
+    New-Item -ItemType Directory -Path $fontsDir -Force | Out-Null
+    Copy-Item -LiteralPath (Get-ChildItem 'assets/fonts/PlusJakartaSans-*.ttf').FullName -Destination $fontsDir -Force
     $licenseDir = Join-Path $packageDir 'licenses'
     New-Item -ItemType Directory -Path $licenseDir -Force | Out-Null
     Copy-Item -LiteralPath 'assets/icons/LICENSE.txt' -Destination (Join-Path $licenseDir 'phosphor.txt')

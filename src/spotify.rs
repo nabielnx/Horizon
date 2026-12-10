@@ -1,4 +1,5 @@
 //! Spotify catalog and Connect playback. All network and OAuth work is on demand.
+pub(crate) mod ui;
 use crate::{assistant, calendar, lyrics};
 use serde::Deserialize;
 use serde_json::{Value, json};
@@ -266,17 +267,27 @@ fn callback(target: &str, state: &str) -> Option<SpotifyResult<String>> {
     if codes.next().is_some() {
         return None;
     }
-    let uri = windows::Foundation::Uri::CreateUri(&HSTRING::from(format!(
-        "http://127.0.0.1{CALLBACK}?code={code}"
-    )))
-    .ok()?;
-    let code = uri
-        .QueryParsed()
-        .ok()?
-        .GetFirstValueByName(&HSTRING::from("code"))
-        .ok()?
-        .to_string();
+    let code = percent_decode(code)?;
     opaque_ascii(&code).then_some(Ok(code))
+}
+
+/// Decode an `application/x-www-form-urlencoded` query value.
+fn percent_decode(value: &str) -> Option<String> {
+    let mut bytes = Vec::with_capacity(value.len());
+    let mut input = value.bytes();
+    while let Some(byte) = input.next() {
+        bytes.push(match byte {
+            b'+' => b' ',
+            b'%' => {
+                let digit = |byte: u8| (byte as char).to_digit(16);
+                let high = digit(input.next()?)?;
+                let low = digit(input.next()?)?;
+                (high * 16 + low) as u8
+            }
+            other => other,
+        });
+    }
+    String::from_utf8(bytes).ok()
 }
 
 fn authorize(client_id: &str) -> SpotifyResult<Token> {
@@ -655,6 +666,17 @@ mod tests {
             callback("/spotify/callback?code=ab%2Bc%2F&state=xyz", "xyz"),
             Some(Ok("ab+c/".into()))
         );
+    }
+
+    #[test]
+    fn percent_decode_rejects_malformed_escapes() {
+        assert_eq!(percent_decode("a%41b+c").as_deref(), Some("aAb c"));
+        assert_eq!(percent_decode("%e2%9c%93").as_deref(), Some("\u{2713}"));
+        assert_eq!(percent_decode("abc%4"), None);
+        assert_eq!(percent_decode("abc%zz"), None);
+        assert_eq!(percent_decode("%+1"), None);
+        assert_eq!(percent_decode("%ff"), None);
+        assert!(callback("/spotify/callback?code=ab%2&state=xyz", "xyz").is_none());
     }
 
     #[test]

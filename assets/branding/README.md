@@ -34,10 +34,10 @@ the body to unfold before greeting, so wake-up does not snap between drawings.
 Palette: violet `#695276` / `#35293F`, ivory `#F6E9E2` / `#CDB8C7`,
 amber `#FFD38B` / `#D79551`. Fine edge highlights suggest the app's glass material.
 
-Horizon uses two mirrored glass eyes as its app icon. `eye.svg` defines the
-shape shared by the animated eyes and the icon generator. `horizon.ico`
-contains 16, 20, 24, 32, 40, 48, 64, 128 and 256px images. Settings uses the
-matching `app-icon.png` in its header. Regenerate both after editing the icon:
+Horizon uses its crescent dusk companion (`crescent-moon.svg` and
+`crescent-character.svg`) as its app icon. `horizon.ico` contains 16, 20, 24,
+32, 40, 48, 64, 128 and 256px images. Settings uses the matching `app-icon.png`
+in its header. Regenerate both after editing the icon:
 
 ```powershell
 npm ci --prefix scripts

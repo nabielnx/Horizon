@@ -5,14 +5,18 @@ runtime or .NET runtime.
 
 | Area | Main modules |
 | --- | --- |
-| Win32 lifecycle, messages, host geometry and input | `main.rs`, `host.rs`, `input.rs`, `layout.rs`, `shell_policy.rs` |
-| Direct2D/DirectWrite drawing, palettes and fonts | `render.rs`, `icons.rs`, `settings_icons.rs` |
-| Dusk companion, grounded full-body rig and material curves | `mascot.rs`, `mascot_rig.rs`, `mascot_render.rs`, `mascot_deform.rs`, `assets/branding` |
-| Page composition and interaction | `ui.rs`, `figma_ui.rs`, `tasks_ui.rs`, `shelf_ui.rs`, `focus_ui.rs` |
-| Local state and time-based features | `model.rs`, `calendar.rs`, `reminders.rs`, `startup.rs` |
-| Windows media sessions and artwork | `media.rs`, `artwork.rs` |
-| Lyric requests and bounded persistence | `lyrics.rs`, `lyrics_disk.rs` |
-| File shelf, transitions and native fixtures | `shelf.rs`, `motion.rs`, `probes.rs`, `polish_checks.rs` |
+| Entry point, Win32 window, message loop and host geometry | `main.rs`, `window.rs`, `host.rs`, `dpi.rs`, `layout.rs`, `shell_policy.rs`, `taskbar.rs` |
+| Input, tooltips and native edit fields | `input.rs`, `tooltip.rs` |
+| Direct2D/DirectWrite drawing, palettes, icons and surface tokens | `render.rs`, `surface.rs`, `icons.rs`, `settings/icons.rs`, `motion.rs` |
+| Dusk companion rig, deformation and rendering | `mascot.rs`, `mascot/rig.rs`, `mascot/deform.rs`, `mascot/render.rs`, `assets/branding` |
+| Page composition and interaction | `ui.rs`, `figma_ui.rs`, `tasks_ui.rs`, `shelf/ui.rs`, `focus/ui.rs`, `settings/ui.rs`, `spotify/ui.rs`, `assistant/ui.rs` |
+| Local state and time-based features | `model.rs`, `settings.rs`, `calendar.rs`, `reminders.rs`, `focus.rs`, `startup.rs`, `i18n.rs` |
+| Media sessions, artwork, audio and Spotify | `media.rs`, `artwork.rs`, `cover_fallback.rs`, `audio.rs`, `spotify.rs` |
+| Lyric requests and bounded persistence | `lyrics.rs`, `lyrics/disk.rs` |
+| AI assistant (providers, attachments, dictation) | `assistant.rs`, `assistant/image.rs`, `assistant/voice.rs` |
+| System monitor and power status | `monitor.rs`, `power.rs` |
+| File shelf | `shelf.rs` |
+| Offscreen fixtures and verification | `probes.rs`, `polish_checks.rs` |
 
 The Win32 message pump owns the window and renderer. Background work retrieves
 media/lyrics and decodes previews; rendering and interaction updates stay on
@@ -46,7 +50,7 @@ route timings/statuses, without lyric text. Successful lyrics remain on disk
 for up to 30 days (256 records/8 MiB), independently of the 32-record/2 MiB hot
 memory cache. Cache history is merged on write and hydrated on demand.
 
-Technical debt includes large `main.rs`, `ui.rs` and `render.rs` modules,
+Technical debt includes large `render.rs`, `window.rs` and `figma_ui.rs` modules,
 coexisting legacy/Figma paths, and version-specific diagnostic output names.
 Split these incrementally with fixture coverage. See [design notes](../FIGMA-IMPLEMENTATION.md)
 for current geometry and rendering choices.

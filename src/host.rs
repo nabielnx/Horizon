@@ -57,11 +57,12 @@ pub(super) unsafe fn begin_transition(w: &mut Window, shell: bool, duration: f32
         w.overlay = None;
     }
 }
-pub(super) unsafe fn animate(_hwnd: HWND, w: &mut Window) {
+pub(super) unsafe fn animate(hwnd: HWND, w: &mut Window) {
     unsafe {
         begin_transition(w, true, motion::SHELL);
     }
     if !w.expanded {
+        w.tooltip.hide(hwnd);
         w.shelf_preview_open = false;
         w.preview_worker = None;
         if let Some(canvas) = &w.canvas {
@@ -114,6 +115,7 @@ pub(super) fn frame_interval(w: &Window) -> Option<Duration> {
             };
         return (state.data.settings.motion
             && (w.overlay.is_some()
+                || w.tooltip.animating(now, true)
                 || w.canvas.as_ref().is_some_and(Canvas::glass_animating)
                 || companion_visible && w.companion.reacting()))
         .then_some(motion::FRAME)
@@ -133,6 +135,7 @@ pub(super) fn frame_interval(w: &Window) -> Option<Duration> {
         || w.expansion_velocity.abs() > 0.01
         || w.peek_velocity.abs() > 0.01
         || w.overlay.is_some()
+        || w.tooltip.animating(now, state.data.settings.motion)
         || w.idle_transition.is_some()
         || w.canvas.as_ref().is_some_and(Canvas::glass_animating)
         || w.palette.active(now)
@@ -171,7 +174,11 @@ pub(super) fn frame_interval(w: &Window) -> Option<Duration> {
                     .filter(|remaining| !remaining.is_zero());
             }
             if state.data.settings.motion {
-                Some(motion::FRAME)
+                if !w.expanded && w.mode == shell_policy::Mode::Compact {
+                    Some(Duration::from_millis(25))
+                } else {
+                    Some(motion::FRAME)
+                }
             } else {
                 let fallback = Duration::from_millis(250);
                 if state.data.settings.show_lyrics && !track.lyrics.is_empty() {
@@ -348,10 +355,35 @@ pub(super) unsafe fn sync_inputs(hwnd: HWND, w: &mut Window) {
             assistant_ui::sync_edit(hwnd, w, 710, false);
             return;
         }
-        let s = w.shared.borrow().data.settings.clone();
+        let (s, ws_count, ws_label) = {
+            let shared = w.shared.borrow();
+            let ws_count = shared.data.task_workspaces.len();
+            let ws_idx = if w.task_workspace <= ws_count {
+                w.task_workspace
+            } else {
+                0
+            };
+            let ws_label = if ws_idx == 0 {
+                String::new()
+            } else {
+                shared.data.task_workspaces[ws_idx - 1].clone()
+            };
+            (shared.data.settings.clone(), ws_count, ws_label)
+        };
         let show = w.expanded
             && w.expansion >= 0.98
             && w.overlay.as_ref().is_none_or(|overlay| !overlay.shell);
+        let composer_tag = match w.task_composer {
+            TaskComposer::Add => 0,
+            TaskComposer::NewWorkspace => 1,
+            TaskComposer::RenameWorkspace(_) => 2,
+            TaskComposer::EditTask(_) => 3,
+        };
+        let show_deadline = !matches!(
+            w.task_composer,
+            TaskComposer::NewWorkspace | TaskComposer::RenameWorkspace(_)
+        );
+        let has_due = w.task_due.is_some();
         let key = [
             w.page as i32,
             show as i32,
@@ -370,6 +402,10 @@ pub(super) unsafe fn sync_inputs(hwnd: HWND, w: &mut Window) {
             } else {
                 0
             },
+            composer_tag,
+            has_due as i32,
+            w.task_workspace as i32,
+            ws_count as i32,
         ];
         if w.input_layout == Some(key) {
             return;
@@ -378,7 +414,24 @@ pub(super) unsafe fn sync_inputs(hwnd: HWND, w: &mut Window) {
         assistant_ui::sync_edit(hwnd, w, s.width, show);
         spotify_ui::sync_edit(hwnd, w, s.width, show);
         if !w.input.is_invalid() {
-            input::configure(w.input, w.input_font, i18n::tr("Tambah tugas"), 500);
+            match w.task_composer {
+                TaskComposer::NewWorkspace => {
+                    input::configure(w.input, w.input_font, i18n::tr("Nama workspace baru…"), 24);
+                }
+                TaskComposer::RenameWorkspace(_) => {
+                    input::configure(w.input, w.input_font, i18n::tr("Ubah nama workspace…"), 24);
+                }
+                TaskComposer::EditTask(_) => {
+                    input::configure(w.input, w.input_font, i18n::tr("Edit tugas…"), 500);
+                }
+                TaskComposer::Add if ws_label.is_empty() => {
+                    input::configure(w.input, w.input_font, i18n::tr("Tambah tugas"), 500);
+                }
+                TaskComposer::Add => {
+                    let cue = i18n::format!("Tambah tugas di {}…", "Add task in {}…", ws_label);
+                    input::configure(w.input, w.input_font, &cue, 500);
+                }
+            }
         }
         for (i, edit) in w.event_inputs.into_iter().enumerate() {
             if !edit.is_invalid() {
@@ -393,7 +446,7 @@ pub(super) unsafe fn sync_inputs(hwnd: HWND, w: &mut Window) {
         if !w.input.is_invalid() {
             input::place(
                 w.input,
-                input::task_bounds(s.width),
+                input::task_input_box(s.width, show_deadline, has_due),
                 show && w.page == 4,
                 w.dpi,
             );

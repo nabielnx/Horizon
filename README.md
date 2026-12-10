@@ -13,6 +13,7 @@ Horizon is pre-1.0 software. The current source version is **0.3.0**.
 - Notch or floating Dynamic Island style, selectable in Settings → Tampilan.
 - Indonesian/English interface and independent page, idle and Settings opacity.
 - Focus timer, calendar events/reminders and water tracking.
+- System monitor with RAM, disk, power and per-process statistics.
 - Tasks with priorities/progress and a local file shelf with previews.
 - Assistant with your own provider API key, file attachments, and task suggestions.
 - Local settings, configurable behavior and optional start with Windows.
@@ -22,8 +23,8 @@ Horizon is pre-1.0 software. The current source version is **0.3.0**.
 - Shared waveform/motion rendering and native offscreen verification.
 - Karaoke highlighting with word timing when available, timeline-driven overflow
   lyrics, contextual compact icons, passive activity indicators and idle battery status.
-- Animated glass eyes beside the idle clock. The executable and Settings
-  use the same pair of eyes as the app icon. Disable motion for a static pose.
+- Animated crescent moon companion beside the idle clock, matching the app
+  icon used by the executable and Settings. Disable motion for a static pose.
 
 ## Run
 

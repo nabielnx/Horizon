@@ -206,13 +206,17 @@ fn lookup_country(
         )
     })?;
     let url = row["artworkUrl100"].as_str().ok_or("Missing artwork URL")?;
+    // `choose` only accepts rows with a validated Apple catalogue link.
+    let link = row["trackViewUrl"]
+        .as_str()
+        .ok_or("Missing catalogue link")?;
     let (host, path) = artwork_address(url).ok_or("Invalid artwork host")?;
     let bytes = get(host, path, 512 * 1024)?;
     let palette = crate::artwork::palette(&bytes).ok_or("Invalid catalogue image")?;
     Ok(Artwork {
         bytes: Arc::new(bytes),
         palette,
-        link: row["trackViewUrl"].as_str().unwrap().into(),
+        link: link.into(),
     })
 }
 
@@ -223,12 +227,49 @@ pub fn lookup(job: &Job, alive: &impl Fn() -> bool) -> Result<Artwork, String> {
         crate::lyrics::artwork_get(host, path, limit, alive).map_err(|error| error.to_string())
     })
 }
+pub struct Mailbox {
+    slot: Mutex<(Option<Job>, bool)>,
+    wake: std::sync::Condvar,
+}
+impl Mailbox {
+    fn new() -> Arc<Self> {
+        Arc::new(Self {
+            slot: Mutex::new((None, false)),
+            wake: std::sync::Condvar::new(),
+        })
+    }
+    pub fn replace(&self, job: Job) {
+        if let Ok(mut guard) = self.slot.lock() {
+            guard.0 = Some(job);
+            self.wake.notify_one();
+        }
+    }
+    fn recv(&self) -> Option<Job> {
+        let mut guard = self.slot.lock().ok()?;
+        loop {
+            if let Some(job) = guard.0.take() {
+                return Some(job);
+            }
+            if guard.1 {
+                return None;
+            }
+            guard = self.wake.wait(guard).ok()?;
+        }
+    }
+    pub fn close(&self) {
+        if let Ok(mut guard) = self.slot.lock() {
+            guard.1 = true;
+            self.wake.notify_all();
+        }
+    }
+}
 pub fn worker(
     state: Arc<Mutex<Track>>,
     enabled: Arc<AtomicBool>,
     wake: mpsc::Sender<Command>,
-) -> (mpsc::SyncSender<Job>, mpsc::Receiver<Completed>) {
-    let (send, jobs) = mpsc::sync_channel::<Job>(1);
+) -> (Arc<Mailbox>, mpsc::Receiver<Completed>) {
+    let mailbox = Mailbox::new();
+    let jobs = mailbox.clone();
     let (results, done) = mpsc::channel();
     std::thread::spawn(move || {
         let _ = unsafe {
@@ -239,7 +280,7 @@ pub fn worker(
         };
         let mut cache = std::collections::VecDeque::<(String, Artwork)>::new();
         let mut next_network = std::time::Instant::now();
-        while let Ok(job) = jobs.recv() {
+        while let Some(job) = jobs.recv() {
             let alive = || {
                 enabled.load(Ordering::Relaxed)
                     && state.lock().is_ok_and(|t| {
@@ -255,7 +296,7 @@ pub fn worker(
             } else if std::time::Instant::now() < next_network {
                 Err("Catalogue cooldown".into())
             } else {
-                next_network = std::time::Instant::now() + std::time::Duration::from_secs(4);
+                next_network = std::time::Instant::now() + std::time::Duration::from_millis(1500);
                 let result = lookup(&job, &alive);
                 if let Ok(art) = &result {
                     while !cache.is_empty()
@@ -283,12 +324,42 @@ pub fn worker(
             let _ = wake.send(Command::CoverReady);
         }
     });
-    (send, done)
+    (mailbox, done)
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn match_without_catalogue_link_is_rejected() {
+        use windows::Win32::System::Com::{COINIT_MULTITHREADED, CoInitializeEx};
+        let _ = unsafe { CoInitializeEx(None, COINIT_MULTITHREADED) };
+        let job = Job {
+            key: "fixture".into(),
+            generation: 0,
+            title: "Example Song".into(),
+            artist: "Primary Artist".into(),
+            album: "Example Song".into(),
+            duration: 235.785,
+        };
+        let cover = find_cover(&job, "ID", &|| true, &|host, _, _| {
+            if host == "itunes.apple.com" {
+                let row = serde_json::json!({
+                    "trackName": "Example Song",
+                    "artistName": "Primary Artist",
+                    "collectionName": "Example Song - Single",
+                    "trackTimeMillis": 235785,
+                    "artworkUrl100": "https://is1-ssl.mzstatic.com/image/test.jpg",
+                });
+                return Ok(serde_json::json!({"results": [row]})
+                    .to_string()
+                    .into_bytes());
+            }
+            Ok(include_bytes!("../assets/fixtures/cover.png").to_vec())
+        });
+        assert!(cover.is_err());
+    }
 
     #[test]
     fn looks_in_the_local_catalogue_before_the_us_store() {

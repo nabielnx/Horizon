@@ -6,16 +6,24 @@ use chrono::Datelike;
 const AGENDA_INK: u32 = 0x201431;
 const AGENDA_MUTED: u32 = 0x493359;
 const FOCUS_ACCENT: u32 = 0xff9317;
+const SIDEBAR_CENTER_X: f32 = 30.;
+const SIDEBAR_FOCUS_DURATION: f32 = 0.34;
+const SIDEBAR_HOVER_DURATION: f32 = 0.22;
+const SIDEBAR_INACTIVE_INK: u32 = 0x6b7380;
+const SIDEBAR_SETTINGS_INK: u32 = 0x737b88;
+const SIDEBAR_HOVER_FILL: u32 = 0x1b1f26;
+const SIDEBAR_HOVER_BORDER: u32 = 0x2c3340;
+const SIDEBAR_HOVER_INK: u32 = 0xeef2f7;
 
 pub(super) const SIDEBAR_ICONS: [(usize, &str); 8] = [
-    (monitor::PAGE, "monitor-pulse"),
     (0, "music-notes"),
+    (monitor::PAGE, "monitor-pulse"),
+    (assistant::PAGE, "chat-bubble"),
+    (4, "list-checks"),
     (1, "clock"),
+    (5, "files"),
     (2, "calendar-dots"),
     (3, "drop"),
-    (4, "list-checks"),
-    (5, "files"),
-    (assistant::PAGE, "sparkles"),
 ];
 
 pub(super) fn sidebar_index(page: usize) -> usize {
@@ -23,6 +31,89 @@ pub(super) fn sidebar_index(page: usize) -> usize {
         .iter()
         .position(|&(id, _)| id == page)
         .unwrap_or(0)
+}
+
+fn sidebar_rail_slots(
+    selections: [f32; SIDEBAR_ICONS.len()],
+    hovers: [f32; SIDEBAR_ICONS.len()],
+    available: f32,
+) -> [(f32, f32); SIDEBAR_ICONS.len()] {
+    let heights = std::array::from_fn::<f32, { SIDEBAR_ICONS.len() }, _>(|i| {
+        let sel = selections[i].clamp(0., 1.);
+        let hover_swell = 2.0 * hovers[i].clamp(0., 1.) * (1. - sel);
+        SIDEBAR_INACTIVE + (SIDEBAR_ACTIVE - SIDEBAR_INACTIVE) * sel + hover_swell
+    });
+    let sum: f32 = heights.iter().sum();
+    let gaps = SIDEBAR_ICONS.len().saturating_sub(1).max(1) as f32;
+    let gap = ((available - sum) / gaps).clamp(2.5, SIDEBAR_GAP);
+    let mut y = SIDEBAR_TOP;
+    std::array::from_fn(|i| {
+        let top = y;
+        let h = heights[i];
+        y += h + gap;
+        (top, h)
+    })
+}
+
+fn with_alpha(rgb: u32, alpha: f32) -> Option<u32> {
+    let a = (alpha.clamp(0., 1.) * 255.).round() as u32;
+    (a > 0).then_some((a << 24) | (rgb & 0xffffff))
+}
+
+fn srgb_channel_linear(channel: u32) -> f32 {
+    let c = channel as f32 / 255.;
+    if c <= 0.03928 {
+        c / 12.92
+    } else {
+        ((c + 0.055) / 1.055).powf(2.4)
+    }
+}
+
+fn linear_to_srgb_channel(linear: f32) -> u32 {
+    let c = linear.clamp(0., 1.);
+    let srgb = if c <= 0.0031308 {
+        c * 12.92
+    } else {
+        1.055 * c.powf(1. / 2.4) - 0.055
+    };
+    (srgb.clamp(0., 1.) * 255.).round() as u32
+}
+
+fn relative_luminance(rgb: u32) -> f32 {
+    0.2126 * srgb_channel_linear((rgb >> 16) & 255)
+        + 0.7152 * srgb_channel_linear((rgb >> 8) & 255)
+        + 0.0722 * srgb_channel_linear(rgb & 255)
+}
+
+fn clamp_solid_badge_fill(rgb: u32) -> u32 {
+    let lum = relative_luminance(rgb);
+    if lum > 0.20 {
+        let scale = 0.20 / lum;
+        let r = linear_to_srgb_channel(srgb_channel_linear((rgb >> 16) & 255) * scale);
+        let g = linear_to_srgb_channel(srgb_channel_linear((rgb >> 8) & 255) * scale);
+        let b = linear_to_srgb_channel(srgb_channel_linear(rgb & 255) * scale);
+        (r << 16) | (g << 8) | b
+    } else if lum < 0.045 {
+        motion::mix(rgb, 0x4b5563, 0.72)
+    } else {
+        rgb & 0xffffff
+    }
+}
+
+fn sidebar_page_fill(page: usize, track: &media::Track) -> u32 {
+    match page {
+        0 => track.palette.map_or(0x4b5563, |_| {
+            clamp_solid_badge_fill(render::wave_front_color(cover_wave_tints(track)[0]))
+        }),
+        monitor::PAGE => 0x168f68,
+        assistant::PAGE => 0x3b6ee8,
+        4 => 0x1e8e56,
+        1 => 0xd96b08,
+        5 => 0xb8741e,
+        2 => 0x7c54d6,
+        3 => 0x157fa3,
+        _ => 0x4b5563,
+    }
 }
 
 fn cover_wave_tints(track: &media::Track) -> [u32; 2] {
@@ -158,16 +249,14 @@ impl CompactActivity {
 }
 
 unsafe fn mono_badge(c: &Canvas, icon: &'static str, b: (f32, f32, f32, f32)) {
-    unsafe {
-        c.glass_button(b, b.2 * 0.28, false);
-        c.icon(
-            icon,
-            b.0 + b.2 * 0.12,
-            b.1 + b.3 * 0.12,
-            b.2 * 0.76,
-            0xffffff,
-        );
-    }
+    c.glass_button(b, b.2 * 0.28, false);
+    c.icon(
+        icon,
+        b.0 + b.2 * 0.12,
+        b.1 + b.3 * 0.12,
+        b.2 * 0.76,
+        0xffffff,
+    );
 }
 unsafe fn asset(c: &Canvas, name: &'static str, b: (f32, f32, f32, f32)) {
     let bytes: &[u8] = match name {
@@ -184,24 +273,20 @@ unsafe fn asset(c: &Canvas, name: &'static str, b: (f32, f32, f32, f32)) {
         "delete-event" => include_bytes!("../assets/figma/delete-event.png"),
         _ => return,
     };
-    unsafe {
-        let b = if name == "nav-music" {
-            b
-        } else {
-            c.scaled_icon_bounds(b)
-        };
-        let _ = c.design_asset(name, bytes, b);
-    }
+    let b = if name == "nav-music" {
+        b
+    } else {
+        c.scaled_icon_bounds(b)
+    };
+    let _ = c.design_asset(name, bytes, b);
 }
 unsafe fn label(c: &Canvas, text: &str, b: (f32, f32, f32), style: (f32, u16, u32, u8)) {
-    unsafe {
-        c.design_text(
-            text,
-            (b.0, b.1, b.2, style.0 * 1.6),
-            (style.0, style.1, style.3),
-            style.2,
-        );
-    }
+    c.design_text(
+        text,
+        (b.0, b.1, b.2, style.0 * 1.6),
+        (style.0, style.1, style.3),
+        style.2,
+    );
 }
 
 impl Window {
@@ -238,37 +323,33 @@ impl Window {
         b: (f32, f32, f32, f32),
         design: bool,
     ) {
-        unsafe {
-            let (scale, offset) = if design {
-                self.figma_transform()
-            } else {
-                (1., 0.)
-            };
-            let pointer = (
-                (self.pointer.0 as f32 - offset) / scale,
-                self.pointer.1 as f32,
+        let (scale, offset) = if design {
+            self.figma_transform()
+        } else {
+            (1., 0.)
+        };
+        let pointer = (
+            (self.pointer.0 as f32 - offset) / scale,
+            self.pointer.1 as f32,
+        );
+        let hover =
+            pointer.0 >= b.0 && pointer.0 < b.0 + b.2 && pointer.1 >= b.1 && pointer.1 < b.1 + b.3;
+        let look = self.companion_pointer.map_or((0., 0.), |position| {
+            mascot::cursor_look(position, (b.0 * scale + offset, b.1, b.2 * scale, b.3))
+        });
+        let motion = self.shared.borrow().data.settings.motion && !self.offscreen;
+        let interacting = hover || !self.settings && self.hovered;
+        c.presence_eyes(b, self.companion.eyes(motion, interacting, look));
+        if design {
+            self.figma_hit(b, Action::PetMascot);
+        } else {
+            self.hit(
+                b.0 as i32,
+                b.1 as i32,
+                b.2 as i32,
+                b.3 as i32,
+                Action::PetMascot,
             );
-            let hover = pointer.0 >= b.0
-                && pointer.0 < b.0 + b.2
-                && pointer.1 >= b.1
-                && pointer.1 < b.1 + b.3;
-            let look = self.companion_pointer.map_or((0., 0.), |position| {
-                mascot::cursor_look(position, (b.0 * scale + offset, b.1, b.2 * scale, b.3))
-            });
-            let motion = self.shared.borrow().data.settings.motion && !self.offscreen;
-            let interacting = hover || !self.settings && self.hovered;
-            c.presence_eyes(b, self.companion.eyes(motion, interacting, look));
-            if design {
-                self.figma_hit(b, Action::PetMascot);
-            } else {
-                self.hit(
-                    b.0 as i32,
-                    b.1 as i32,
-                    b.2 as i32,
-                    b.3 as i32,
-                    Action::PetMascot,
-                );
-            }
         }
     }
     unsafe fn figma_lyric(
@@ -279,43 +360,41 @@ impl Window {
         b: (f32, f32, f32, f32),
         style: (f32, u16, u8),
     ) {
-        unsafe {
-            if !settings.show_lyrics || track.lyrics.is_empty() {
-                c.design_text(idle_lyric(track, settings.show_lyrics), b, style, 0xffffff);
-                return;
-            }
-            let position = track.position_now();
-            let frame = track.lyric_frame(position, settings.motion);
-            c.push_design_clip(b);
-            if let Some((index, fade)) = frame.outgoing {
-                let line = &track.lyrics[index];
-                let next = track.next_lyric_time(index);
-                let (overlap, lift) = if frame.active.is_some() {
-                    (0.5, 9.)
-                } else {
-                    (1., 0.)
-                };
-                c.design_karaoke(
-                    line,
-                    (line.playback_end(next), next),
-                    (b.0, b.1 - lift - 7. * fade, b.2, b.3),
-                    style,
-                    true,
-                    overlap * (1. - fade),
-                );
-            }
-            if let Some(index) = frame.active {
-                c.design_karaoke(
-                    &track.lyrics[index],
-                    (position, track.next_lyric_time(index)),
-                    (b.0, b.1 + 2. * (1. - frame.entry), b.2, b.3),
-                    style,
-                    true,
-                    0.88 + 0.12 * frame.entry,
-                );
-            }
-            c.pop_design_clip();
+        if !settings.show_lyrics || track.lyrics.is_empty() {
+            c.design_text(idle_lyric(track, settings.show_lyrics), b, style, 0xffffff);
+            return;
         }
+        let position = track.position_now();
+        let frame = track.lyric_frame(position, settings.motion);
+        c.push_design_clip(b);
+        if let Some((index, fade)) = frame.outgoing {
+            let line = &track.lyrics[index];
+            let next = track.next_lyric_time(index);
+            let (overlap, lift) = if frame.active.is_some() {
+                (0.5, 9.)
+            } else {
+                (1., 0.)
+            };
+            c.design_karaoke(
+                line,
+                (line.playback_end(next), next),
+                (b.0, b.1 - lift - 7. * fade, b.2, b.3),
+                style,
+                true,
+                overlap * (1. - fade),
+            );
+        }
+        if let Some(index) = frame.active {
+            c.design_karaoke(
+                &track.lyrics[index],
+                (position, track.next_lyric_time(index)),
+                (b.0, b.1 + 2. * (1. - frame.entry), b.2, b.3),
+                style,
+                true,
+                0.88 + 0.12 * frame.entry,
+            );
+        }
+        c.pop_design_clip();
     }
     pub(super) fn figma_transform(&self) -> (f32, f32) {
         let width = self.client_width(&self.shared.borrow().data.settings) as f32;
@@ -341,45 +420,43 @@ impl Window {
         track: &media::Track,
         b: (f32, f32, f32, f32),
     ) {
-        unsafe {
-            let position = track.position_now();
-            let progress = if track.duration > 0. {
-                (position / track.duration).clamp(0., 1.) as f32
-            } else {
-                0.
-            };
-            let motion = state.data.settings.motion;
-            let compact = !self.expanded && self.mode == shell_policy::Mode::Compact;
-            let rail_h = if compact { 0. } else { 4. };
-            let bottom = b.1 + b.3;
-            let rail_center = if compact { bottom } else { bottom - 3.5 };
-            c.mini_wave_tinted(
-                (
-                    b.0 - 2.,
-                    rail_center - 5. - rail_h / 2.,
-                    b.2 + 4.,
-                    (b.3 - 6.).clamp(2.2, 14.),
-                ),
-                progress,
-                if motion { position * 1.8 } else { 0. },
-                motion && track.playing,
-                Some(cover_wave_tints(track)),
-                rail_h,
+        let position = track.position_now();
+        let progress = if track.duration > 0. {
+            (position / track.duration).clamp(0., 1.) as f32
+        } else {
+            0.
+        };
+        let motion = state.data.settings.motion;
+        let compact = !self.expanded && self.mode == shell_policy::Mode::Compact;
+        let rail_h = if compact { 0. } else { 4. };
+        let bottom = b.1 + b.3;
+        let rail_center = if compact { bottom } else { bottom - 3.5 };
+        c.mini_wave_tinted(
+            (
+                b.0 - 2.,
+                rail_center - 5. - rail_h / 2.,
+                b.2 + 4.,
+                (b.3 - 6.).clamp(2.2, 14.),
+            ),
+            progress,
+            if motion { position * 1.8 } else { 0. },
+            motion && track.playing,
+            Some(cover_wave_tints(track)),
+            rail_h,
+        );
+        if !compact {
+            let thumb = 11.;
+            c.ellipse(
+                b.0 + b.2 * progress - thumb / 2.,
+                rail_center - thumb / 2.,
+                thumb,
+                thumb,
+                0xffffff,
             );
-            if !compact {
-                let thumb = 11.;
-                c.ellipse(
-                    b.0 + b.2 * progress - thumb / 2.,
-                    rail_center - thumb / 2.,
-                    thumb,
-                    thumb,
-                    0xffffff,
-                );
-                let hit_top = b.1.min(rail_center - thumb / 2.);
-                let hit_bottom = (b.1 + b.3).max(rail_center + thumb / 2.);
-                if track.can_seek {
-                    self.figma_hit((b.0, hit_top, b.2, hit_bottom - hit_top), Action::Seek);
-                }
+            let hit_top = b.1.min(rail_center - thumb / 2.);
+            let hit_bottom = (b.1 + b.3).max(rail_center + thumb / 2.);
+            if track.can_seek {
+                self.figma_hit((b.0, hit_top, b.2, hit_bottom - hit_top), Action::Seek);
             }
         }
     }
@@ -425,12 +502,10 @@ impl Window {
         radius: f32,
         action: Action,
     ) -> f32 {
-        unsafe {
-            let hover = self.figma_hover(b);
-            let dy = c.glass_button(b, radius, hover);
-            self.figma_hit(b, action);
-            dy
-        }
+        let hover = self.figma_hover(b);
+        let dy = c.glass_button(b, radius, hover);
+        self.figma_hit(b, action);
+        dy
     }
     unsafe fn figma_asset_button(
         &mut self,
@@ -503,7 +578,7 @@ impl Window {
         action: Action,
         active: bool,
     ) -> f32 {
-        let dy = unsafe { c.glass_content(b, radius, self.figma_hover(b), Some(active), |_| {}) };
+        let dy = c.glass_content(b, radius, self.figma_hover(b), Some(active), |_| {});
         self.figma_hit(b, action);
         dy
     }
@@ -526,7 +601,12 @@ impl Window {
             let idle = self.idle_geometry();
             let nw = idle.width + (width - idle.width) * self.expansion;
             let nh = idle.height + (host_height() as f32 - idle.height) * self.expansion;
-            c.rect((width - nw) / 2., 0., nw, nh, 0., 0x000000);
+            let glass = self.idle_glass();
+            if glass < 0.999
+                && let Some(fill) = with_alpha(0x000000, 1. - glass)
+            {
+                c.rect((width - nw) / 2., 0., nw, nh, 0., fill);
+            }
             if self.mode == shell_policy::Mode::Indicator && self.expansion < 0.01 {
                 return true;
             }
@@ -559,9 +639,10 @@ impl Window {
                         c.push_design_opacity((left, 0., compact_width, compact_height), opacity);
                     }
                     if !quiet && s.album_colors && track.palette.is_some() {
-                        c.design_glow_at(
+                        c.design_glow_scaled(
                             (left, 0., compact_width, compact_height),
                             self.palette.sample(Instant::now())[0],
+                            1. - 0.52 * glass,
                         );
                     }
                     // The supplied compact reference has a 29px music plate,
@@ -757,14 +838,67 @@ impl Window {
                         c.pop_design_opacity();
                     }
                     self.figma_hit((left, 0., compact_width, compact_height), Action::OpenAlert);
+                } else if let Some(alert) = &state.alert {
+                    let accent = if alert.is_water { 0x5cb8d1 } else { 0xe0858c };
+                    let glow = if alert.is_water { 0x163442 } else { 0x442228 };
+                    c.design_glow_scaled((0., 0., 591., 101.), glow, 1. - 0.52 * glass);
+                    c.rect(28., 22., 48., 48., 13., accent);
+                    c.outline(28.5, 22.5, 47., 47., 12.5, 0x2effffff);
+                    c.icon(
+                        if alert.is_water { "drop" } else { "bell" },
+                        41.,
+                        35.,
+                        22.,
+                        0xffffff,
+                    );
+                    label(
+                        c,
+                        i18n::tr("PENGINGAT"),
+                        (90., 22., 334.),
+                        (10.5, 700, accent, 0),
+                    );
+                    label(c, &alert.text, (90., 40., 334.), (14.5, 600, 0xffffff, 0));
+                    let primary_fill = if alert.is_water { 0x157794 } else { 0x1e8e56 };
+                    let primary_label = if alert.is_water {
+                        format!("+{} ml", s.cup.max(50))
+                    } else {
+                        i18n::tr("Buka").to_owned()
+                    };
+                    c.rect(434., 31., 80., 34., 10., primary_fill);
+                    c.outline(434.5, 31.5, 79., 33., 9.5, 0x2effffff);
+                    label(c, &primary_label, (434., 41., 80.), (11., 700, 0xffffff, 1));
+                    self.figma_hit(
+                        (434., 31., 80., 34.),
+                        if alert.is_water {
+                            Action::Drink
+                        } else {
+                            Action::OpenAlert
+                        },
+                    );
+                    c.rect(522., 31., 34., 34., 10., 0x1e2229);
+                    c.outline(522.5, 31.5, 33., 33., 9.5, 0x353c47);
+                    c.icon("x", 533., 42., 12., 0xd1d8e0);
+                    self.figma_hit((522., 31., 34., 34.), Action::DismissAlert);
+                    self.figma_hit((28., 8., 400., 84.), Action::OpenAlert);
                 } else if track.playing {
                     if s.album_colors {
-                        c.design_glow(101., self.palette.sample(Instant::now())[0]);
+                        c.design_glow_scaled(
+                            (0., 0., 591., 101.),
+                            self.palette.sample(Instant::now())[0],
+                            1. - 0.52 * glass,
+                        );
                     }
                     self.figma_cover(c, &track, (28., 14., 64., 64.));
                     label(c, &track.title, (108., 22., 160.), (16., 600, 0xffffff, 0));
                     label(c, &track.artist, (108., 50., 160.), (12., 600, 0xffffff, 0));
-                    c.rect(276., 30., 1., 41., 0., 0x434343);
+                    c.rect(
+                        276.,
+                        30.,
+                        1.,
+                        41.,
+                        0.,
+                        if glass > 0.01 { 0x38ffffff } else { 0x434343 },
+                    );
                     self.figma_lyric(c, &track, s, (292., 27., 196., 20.), (11.5, 600, 0));
                     self.figma_idle_wave(c, state, &track, (292., 49., 196., 12.));
                     label(
@@ -823,8 +957,77 @@ impl Window {
                 _ => {}
             }
             c.design_scale(1.);
+            self.draw_expanded_alert_pill(c, state, width);
             true
         }
+    }
+    pub(super) unsafe fn draw_expanded_alert_pill(
+        &mut self,
+        c: &Canvas,
+        state: &Shared,
+        width: f32,
+    ) {
+        let Some(alert) = &state.alert else {
+            return;
+        };
+        let accent = if alert.is_water { 0x5cb8d1 } else { 0xe0858c };
+        let fill = if alert.is_water { 0x142832 } else { 0x2a181c };
+        let border = if alert.is_water { 0x336f85 } else { 0x73353e };
+        let max_w = (width - 176.).clamp(120., 320.);
+        let text_w = c.measure_text(&alert.text, 9.5, true).ceil();
+        let pill_w = (24. + text_w + 26.).clamp(108., max_w);
+        let px = ((width - pill_w) / 2.).clamp(70., (width - 90. - pill_w).max(70.));
+        let py = 4.;
+        let ph = 20.;
+        c.rect(px, py, pill_w, ph, 10., fill);
+        c.outline(px + 0.5, py + 0.5, pill_w - 1., ph - 1., 9.5, border);
+        c.icon(
+            if alert.is_water { "drop" } else { "bell" },
+            px + 7.,
+            py + 5.,
+            10.,
+            accent,
+        );
+        c.text(
+            &alert.text,
+            px + 21.,
+            py + 3.5,
+            (pill_w - 43.).max(40.),
+            9.5,
+            true,
+            0xffffff,
+        );
+        let close_x = px + pill_w - 20.;
+        let close_hover = self.pointer.0 >= close_x as i32
+            && self.pointer.0 < (px + pill_w) as i32
+            && self.pointer.1 >= py as i32
+            && self.pointer.1 < (py + ph) as i32;
+        c.icon(
+            "x",
+            close_x + 5.,
+            py + 5.5,
+            9.,
+            if close_hover { 0xffffff } else { 0xd1d8e0 },
+        );
+        self.hits.splice(
+            0..0,
+            [
+                Hit {
+                    x: close_x as i32,
+                    y: py as i32,
+                    w: 20,
+                    h: ph as i32,
+                    action: Action::DismissAlert,
+                },
+                Hit {
+                    x: px as i32,
+                    y: py as i32,
+                    w: (pill_w - 20.) as i32,
+                    h: ph as i32,
+                    action: Action::OpenAlert,
+                },
+            ],
+        );
     }
     unsafe fn figma_cover(&mut self, c: &Canvas, track: &media::Track, b: (f32, f32, f32, f32)) {
         unsafe {
@@ -861,96 +1064,215 @@ impl Window {
         }
     }
     pub(super) unsafe fn figma_sidebar(&mut self, c: &Canvas, track: &media::Track) {
-        unsafe {
-            let bottom = sidebar_bottom();
-            let max_scroll = sidebar_max_scroll(SIDEBAR_ICONS.len());
-            let scroll = self.sidebar_scroll.clamp(0., max_scroll);
-            let animate = self.shared.borrow().data.settings.motion;
-            c.push_design_clip((5., SIDEBAR_TOP - 2., 53., bottom - SIDEBAR_TOP + 4.));
-            for (i, (page, icon)) in SIDEBAR_ICONS.into_iter().enumerate() {
-                let y = SIDEBAR_TOP + i as f32 * SIDEBAR_STEP;
-                let key = (14., y, SIDEBAR_SIZE, SIDEBAR_SIZE);
-                let y = y - scroll;
-                let hit_y = y.max(SIDEBAR_TOP);
-                let hit_h = (y + SIDEBAR_SIZE).min(bottom) - hit_y;
-                if hit_h <= 0. {
-                    continue;
-                }
-                let hit = (14., hit_y, SIDEBAR_SIZE, hit_h);
-                let hovered = self.figma_hover(hit);
-                let hover = c.hover_amount(key, hovered);
-                let selection =
-                    c.animate_value(key, 2, f32::from(page == self.page), motion::STATE);
-                let press =
-                    c.animate_value(key, 1, f32::from(self.pressed && hovered), motion::PRESS);
-                let dy = if animate { -hover + press * 1.5 } else { 0. };
-                let plate = (14., y + dy, SIDEBAR_SIZE, SIDEBAR_SIZE);
-                c.glass_panel(
-                    plate,
-                    11.,
-                    motion::mix(
-                        motion::mix(0x242424, 0x515153, selection),
-                        0x666668,
-                        hover * 0.25,
-                    ),
-                    hover,
-                );
-                let marker_h = 14. * selection;
-                let accent = match page {
-                    0 => render::wave_front_color(cover_wave_tints(track)[0]),
-                    1 => FOCUS_ACCENT,
-                    assistant::PAGE => 0xcbb6ff,
-                    _ => ui::page_accent(page),
+        let bottom = sidebar_bottom();
+        let available = bottom - SIDEBAR_TOP;
+        let max_scroll = sidebar_max_scroll(SIDEBAR_ICONS.len());
+        let scroll = self.sidebar_scroll.clamp(0., max_scroll);
+        let animate = self.shared.borrow().data.settings.motion;
+        let slot_key = |i: usize| (14., 1000. + i as f32 * 40., SIDEBAR_ACTIVE, SIDEBAR_ACTIVE);
+
+        let selections = std::array::from_fn::<f32, { SIDEBAR_ICONS.len() }, _>(|i| {
+            let (page, _) = SIDEBAR_ICONS[i];
+            c.animate_value(
+                slot_key(i),
+                2,
+                f32::from(page == self.page),
+                SIDEBAR_FOCUS_DURATION,
+            )
+        });
+        // Hover bands use selection-only slots so hover swell never oscillates hit detection.
+        let base_slots = sidebar_rail_slots(selections, [0.; SIDEBAR_ICONS.len()], available);
+        let hovered = std::array::from_fn::<bool, { SIDEBAR_ICONS.len() }, _>(|i| {
+            let (top, h) = base_slots[i];
+            let band_top = if i == 0 {
+                (SIDEBAR_TOP - 2.).min(top - scroll)
+            } else {
+                let (prev_top, prev_h) = base_slots[i - 1];
+                ((prev_top + prev_h + top) * 0.5 - scroll).max(SIDEBAR_TOP - 2.)
+            };
+            let band_bottom = if i + 1 == SIDEBAR_ICONS.len() {
+                (bottom + 2.).max(top + h - scroll)
+            } else {
+                let (next_top, _) = base_slots[i + 1];
+                ((top + h + next_top) * 0.5 - scroll).min(bottom + 2.)
+            };
+            band_bottom > band_top && self.figma_hover((8., band_top, 44., band_bottom - band_top))
+        });
+        let hovers = std::array::from_fn::<f32, { SIDEBAR_ICONS.len() }, _>(|i| {
+            c.animate_value(
+                slot_key(i),
+                0,
+                f32::from(hovered[i]),
+                SIDEBAR_HOVER_DURATION,
+            )
+        });
+        let presses = std::array::from_fn::<f32, { SIDEBAR_ICONS.len() }, _>(|i| {
+            c.animate_value(
+                slot_key(i),
+                1,
+                f32::from(self.pressed && hovered[i]),
+                motion::PRESS,
+            )
+        });
+        let slots = sidebar_rail_slots(selections, hovers, available);
+
+        c.push_design_clip((4., SIDEBAR_TOP - 4., 54., available + 8.));
+
+        for (i, (page, icon)) in SIDEBAR_ICONS.into_iter().enumerate() {
+            let (raw_y, slot_h) = slots[i];
+            let y = raw_y - scroll;
+            let hit_y = y.max(SIDEBAR_TOP);
+            let hit_h = (y + slot_h).min(bottom) - hit_y;
+            if hit_h <= 0. {
+                continue;
+            }
+            let sel = selections[i].clamp(0., 1.);
+            let hover = hovers[i].clamp(0., 1.);
+            let press = presses[i].clamp(0., 1.);
+            let inactive_hover = hover * (1. - sel);
+            let press_shrink = if animate { press * 1.4 } else { 0. };
+            let vis_size = (slot_h - press_shrink).max(18.);
+            let plate = (
+                SIDEBAR_CENTER_X - vis_size * 0.5,
+                y + (slot_h - vis_size) * 0.5,
+                vis_size,
+                vis_size,
+            );
+            let radius = 7.0 + 3.5 * sel + 1.0 * inactive_hover;
+            let solid_fill = sidebar_page_fill(page, track);
+            let active_fill = motion::mix(solid_fill, 0xffffff, 0.07 * hover);
+            let plate_alpha = sel.max(inactive_hover * 0.92);
+            if plate_alpha > 0.01 {
+                let fill_rgb = if sel > 0.001 {
+                    motion::mix(SIDEBAR_HOVER_FILL, active_fill, sel / plate_alpha)
+                } else {
+                    SIDEBAR_HOVER_FILL
                 };
-                if marker_h > 0.05 {
-                    c.rect(
-                        7.,
-                        plate.1 + (SIDEBAR_SIZE - marker_h) / 2.,
-                        2.,
-                        marker_h,
-                        1.,
-                        motion::mix(0xe9e9ec, accent, selection),
+                if let Some(fill) = with_alpha(fill_rgb, plate_alpha) {
+                    c.rect(plate.0, plate.1, plate.2, plate.3, radius, fill);
+                }
+                if sel > 0.001 {
+                    if let Some(rim) = with_alpha(0xffffff, sel * (0.14 + 0.06 * hover)) {
+                        c.outline(
+                            plate.0 + 0.5,
+                            plate.1 + 0.5,
+                            plate.2 - 1.,
+                            plate.3 - 1.,
+                            (radius - 0.5).max(1.),
+                            rim,
+                        );
+                    }
+                } else if let Some(border) = with_alpha(SIDEBAR_HOVER_BORDER, inactive_hover * 0.85)
+                {
+                    c.outline(
+                        plate.0 + 0.5,
+                        plate.1 + 0.5,
+                        plate.2 - 1.,
+                        plate.3 - 1.,
+                        (radius - 0.5).max(1.),
+                        border,
                     );
                 }
-                c.icon_centered_tinted(icon, plate, 24., motion::mix(0xffffff, accent, selection));
-                self.figma_hit(hit, Action::Page(page));
             }
-            c.pop_design_clip();
-            if max_scroll > 0. {
-                let track = bottom - SIDEBAR_TOP;
-                let thumb = (track * track / (track + max_scroll)).max(20.);
-                c.rect(56., SIDEBAR_TOP, 1., track, 0.5, 0x434343);
+
+            let rest_to_hover = motion::mix(SIDEBAR_INACTIVE_INK, SIDEBAR_HOVER_INK, hover);
+            let icon_color = motion::mix(rest_to_hover, 0xffffff, sel);
+            let icon_size = 14.5 + 7.5 * sel + 2.0 * inactive_hover - press_shrink * 0.35;
+            c.icon_centered_tinted(icon, plate, icon_size, icon_color);
+
+            let hit = (
+                SIDEBAR_CENTER_X - SIDEBAR_ACTIVE * 0.5,
+                hit_y,
+                SIDEBAR_ACTIVE,
+                hit_h,
+            );
+            self.figma_hit(hit, Action::Page(page));
+        }
+        c.pop_design_clip();
+
+        if max_scroll > 0. {
+            let track_h = bottom - SIDEBAR_TOP;
+            let thumb = (track_h * track_h / (track_h + max_scroll)).max(20.);
+            c.rect(56., SIDEBAR_TOP, 1., track_h, 0.5, 0x434343);
+            c.rect(
+                56.,
+                SIDEBAR_TOP + (track_h - thumb) * scroll / max_scroll,
+                1.,
+                thumb,
+                0.5,
+                0xb8b8b8,
+            );
+        }
+
+        let settings_y = sidebar_settings_y();
+        c.rect(
+            SIDEBAR_CENTER_X - 8.,
+            (bottom + settings_y) * 0.5,
+            16.,
+            1.,
+            0.5,
+            0x2a2f37,
+        );
+        let settings_bounds = (
+            SIDEBAR_CENTER_X - SIDEBAR_SETTINGS_SIZE * 0.5,
+            settings_y,
+            SIDEBAR_SETTINGS_SIZE,
+            SIDEBAR_SETTINGS_SIZE,
+        );
+        let settings_hovered =
+            self.figma_hover((8., settings_y - 2., 44., SIDEBAR_SETTINGS_SIZE + 4.));
+        let settings_key = (17., 1400., SIDEBAR_SETTINGS_SIZE, SIDEBAR_SETTINGS_SIZE);
+        let settings_hover = c.animate_value(
+            settings_key,
+            0,
+            f32::from(settings_hovered),
+            SIDEBAR_HOVER_DURATION,
+        );
+        let settings_press = c.animate_value(
+            settings_key,
+            1,
+            f32::from(self.pressed && settings_hovered),
+            motion::PRESS,
+        );
+        let settings_shrink = if animate { settings_press * 1.2 } else { 0. };
+        let settings_vis = SIDEBAR_SETTINGS_SIZE - settings_shrink;
+        let settings_plate = (
+            SIDEBAR_CENTER_X - settings_vis * 0.5,
+            settings_y + settings_shrink * 0.5,
+            settings_vis,
+            settings_vis,
+        );
+        if settings_hover > 0.01 {
+            if let Some(fill) = with_alpha(SIDEBAR_HOVER_FILL, settings_hover * 0.92) {
                 c.rect(
-                    56.,
-                    SIDEBAR_TOP + (track - thumb) * scroll / max_scroll,
-                    1.,
-                    thumb,
-                    0.5,
-                    0xb8b8b8,
+                    settings_plate.0,
+                    settings_plate.1,
+                    settings_plate.2,
+                    settings_plate.3,
+                    8.,
+                    fill,
                 );
             }
-            let settings_bounds = (14., sidebar_settings_y(), SIDEBAR_SIZE, SIDEBAR_SIZE);
-            c.rect(
-                settings_bounds.0 + (SIDEBAR_SIZE - 14.) / 2.,
-                (sidebar_bottom() + settings_bounds.1) / 2.,
-                14.,
-                0.7,
-                0.,
-                0x555555,
-            );
-            c.liquid_glass(
-                settings_bounds.0,
-                settings_bounds.1,
-                settings_bounds.2,
-                settings_bounds.3,
-                11.,
-                None,
-                self.figma_hover(settings_bounds),
-                false,
-            );
-            c.icon_centered("settings-gear", settings_bounds, 24.);
-            self.figma_hit(settings_bounds, Action::Settings);
+            if let Some(border) = with_alpha(SIDEBAR_HOVER_BORDER, settings_hover * 0.8) {
+                c.outline(
+                    settings_plate.0 + 0.5,
+                    settings_plate.1 + 0.5,
+                    settings_plate.2 - 1.,
+                    settings_plate.3 - 1.,
+                    7.5,
+                    border,
+                );
+            }
         }
+        let settings_color = motion::mix(SIDEBAR_SETTINGS_INK, SIDEBAR_HOVER_INK, settings_hover);
+        let settings_icon = 17.0 + 2.0 * settings_hover - settings_shrink * 0.35;
+        c.icon_centered_tinted(
+            "settings-gear",
+            settings_plate,
+            settings_icon,
+            settings_color,
+        );
+        self.figma_hit(settings_bounds, Action::Settings);
     }
     unsafe fn figma_music(
         &mut self,
@@ -1505,105 +1827,174 @@ impl Window {
                 if is_break { 0x474749 } else { FOCUS_ACCENT },
             );
             c.glass_edge(timer.0, timer.1, timer.2, timer.3, 30., 0.);
-            c.rect(timer.0 + 48., 37., 124., 23., 8., 0xe8242020);
-            label(
+            let digits = format!("{:02}:{:02}", left / 60, left % 60);
+            let draw_timer_copy = |status_ink: u32, digits_ink: u32| {
+                label(
+                    c,
+                    i18n::tr(status),
+                    (timer.0 + 24., 38., timer.2 - 48.),
+                    (11.5, 700, status_ink, 1),
+                );
+                c.design_text(
+                    &digits,
+                    (timer.0 + 16., 70., timer.2 - 32., 76.),
+                    (48., 700, 1),
+                    digits_ink,
+                );
+            };
+            if is_break {
+                draw_timer_copy(0xd6dce6, 0xffffff);
+            } else {
+                // Split ink at the liquid waterline so text keeps high contrast over both orange and dark.
+                let level = timer.1 + timer.3 * (1. - fraction.clamp(0., 1.));
+                if level > timer.1 + 0.5 {
+                    c.push_design_clip((timer.0, timer.1, timer.2, level - timer.1));
+                    draw_timer_copy(0xd6dce6, 0xffffff);
+                    c.pop_design_clip();
+                }
+                if level < timer.1 + timer.3 - 0.5 {
+                    c.push_design_clip((timer.0, level, timer.2, timer.1 + timer.3 - level));
+                    draw_timer_copy(surface::FOCUS_SUB_INK, surface::FOCUS_INK);
+                    c.pop_design_clip();
+                }
+            }
+            let primary = (timer.0 + 20., 166., 128., 33.);
+            let primary_label = i18n::tr(if state.running.is_some() {
+                "Jeda"
+            } else if phase == focus::Phase::BreakFinished || phase == focus::Phase::Finished {
+                "Mulai lagi"
+            } else if editable {
+                "Mulai"
+            } else {
+                "Lanjut"
+            });
+            surface::solid_button(
+                self,
                 c,
-                i18n::tr(status),
-                (timer.0 + 48., 40., 124.),
-                (11., 600, 0xffffff, 1),
+                primary,
+                10.,
+                primary_label,
+                12.,
+                surface::FOCUS_INK,
+                0x2a1809,
+                0xffffff,
+                Action::Focus,
             );
-            c.rect(timer.0 + 19., 69., 182., 76., 18., 0xe8242020);
-            c.design_text(
-                &format!("{:02}:{:02}", left / 60, left % 60),
-                (timer.0 + 19., 71., 182., 72.),
-                (45., 700, 1),
+            let reset = (timer.0 + 156., 166., 44., 33.);
+            let reset_hover = c.hover_amount(reset, self.figma_hover(reset));
+            let over_orange = !is_break && fraction > 0.16;
+            let (reset_fill, reset_hover_fill) = if over_orange {
+                (0x361e09, 0x4a290c)
+            } else {
+                (surface::TONAL_ACTIVE, 0x353f54)
+            };
+            c.rect(
+                reset.0,
+                reset.1,
+                reset.2,
+                reset.3,
+                10.,
+                motion::mix(reset_fill, reset_hover_fill, reset_hover),
+            );
+            c.icon(
+                "rotate-ccw",
+                reset.0 + (reset.2 - 16.) / 2.,
+                reset.1 + (reset.3 - 16.) / 2.,
+                16.,
                 0xffffff,
             );
-            let primary = (timer.0 + 22., 166., 122., 33.);
-            let dy = self.figma_plate(c, primary, 10., Action::Focus);
-            label(
-                c,
-                i18n::tr(if state.running.is_some() {
-                    "Jeda"
-                } else if phase == focus::Phase::BreakFinished || phase == focus::Phase::Finished {
-                    "Mulai lagi"
-                } else if editable {
-                    "Mulai"
-                } else {
-                    "Lanjut"
-                }),
-                (primary.0, primary.1 + 7. + dy, primary.2),
-                (12., 700, 0xffffff, 1),
-            );
-            let reset = (timer.0 + 152., 166., 46., 33.);
-            let dy = self.figma_plate(c, reset, 10., Action::Reset);
-            asset(c, "repeat", (reset.0 + 12., reset.1 + 5. + dy, 22., 23.));
+            self.figma_hit(reset, Action::Reset);
 
-            c.glass_panel(right, 15., 0x1d1d1f, 0.);
-            let x = right.0 + 13.;
-            let w = right.2 - 26.;
+            let x = right.0 + 6.;
+            let w = right.2 - 8.;
             if self.focus_task_menu && editable {
                 self.figma_focus_tasks(c, state, x, w);
             } else {
                 label(
                     c,
                     i18n::tr("Sesi ini"),
-                    (x, 31., w),
-                    (13., 700, 0xffffff, 0),
+                    (x, 24., w),
+                    (14., 700, 0xffffff, 0),
                 );
-                let task = (x, 55., w, 30.);
+                let task = (x, 50., w, 30.);
                 let task_name =
                     active_task.map_or(i18n::tr("Sesi bebas"), |task| task.text.as_str());
                 if editable {
-                    let dy = self.figma_plate(c, task, 8., Action::FocusTaskMenu);
+                    let task_hover = c.hover_amount(task, self.figma_hover(task));
+                    c.rect(
+                        task.0,
+                        task.1,
+                        task.2,
+                        task.3,
+                        9.,
+                        motion::mix(surface::TONAL, surface::TONAL_HOVER, task_hover),
+                    );
                     c.design_text(
                         task_name,
-                        (x + 10., 61. + dy, w - 34., 20.),
+                        (x + 11., 56., w - 36., 20.),
                         (11.5, 600, 0),
                         0xffffff,
                     );
-                    c.icon_centered("chevron-down", (x + w - 27., 55. + dy, 23., 30.), 14.);
+                    c.icon(
+                        "chevron-down",
+                        x + w - 23.,
+                        59.,
+                        12.,
+                        motion::mix(surface::GHOST_INK, INK, task_hover),
+                    );
+                    self.figma_hit(task, Action::FocusTaskMenu);
                 } else {
-                    c.rect(x, 55., w, 30., 8., 0x28282a);
+                    c.rect(x, 50., w, 30., 9., surface::TONAL);
                     c.design_text(
                         task_name,
-                        (x + 10., 61., w - 20., 20.),
+                        (x + 11., 56., w - 22., 20.),
                         (11.5, 600, 0),
                         0xffffff,
                     );
                 }
                 if phase == focus::Phase::Finished {
-                    let half = (w - 7.) / 2.;
-                    for (name, b, action) in [
-                        ("Mulai jeda", (x, 99., half, 35.), Action::StartFocusBreak),
-                        (
-                            "Lanjut 5 menit",
-                            (x + half + 7., 99., half, 35.),
-                            Action::ExtendFocus,
-                        ),
-                    ] {
-                        let dy = self.figma_plate(c, b, 8., action);
-                        label(
-                            c,
-                            i18n::tr(name),
-                            (b.0, b.1 + 8. + dy, b.2),
-                            (11., 700, 0xffffff, 1),
-                        );
-                    }
+                    let half = (w - 8.) / 2.;
+                    surface::solid_button(
+                        self,
+                        c,
+                        (x, 96., half, 34.),
+                        9.,
+                        i18n::tr("Mulai jeda"),
+                        11.,
+                        FOCUS_ACCENT,
+                        0xffa63d,
+                        surface::FOCUS_INK,
+                        Action::StartFocusBreak,
+                    );
+                    surface::tonal_button(
+                        self,
+                        c,
+                        (x + half + 8., 96., half, 34.),
+                        9.,
+                        i18n::tr("Lanjut 5 menit"),
+                        11.,
+                        INK,
+                        false,
+                        Action::ExtendFocus,
+                    );
                     if active_task.is_some_and(|task| !task.done) {
-                        let b = (x, 145., w, 34.);
-                        let dy = self.figma_plate(c, b, 8., Action::FinishFocusTask);
-                        label(
+                        surface::solid_button(
+                            self,
                             c,
+                            (x, 142., w, 34.),
+                            9.,
                             i18n::tr("Tandai tugas selesai"),
-                            (x, 153. + dy, w),
-                            (11., 600, 0xffffff, 1),
+                            11.,
+                            surface::TASK_PRIMARY,
+                            surface::TASK_PRIMARY_HOVER,
+                            0xffffff,
+                            Action::FinishFocusTask,
                         );
                     } else if active_task.is_some() {
                         label(
                             c,
                             i18n::tr("Tugas selesai"),
-                            (x, 149., w),
+                            (x, 146., w),
                             (11., 600, 0x97cda7, 0),
                         );
                     }
@@ -1611,37 +2002,33 @@ impl Window {
                     for (title, y, selected, options, make_action) in [
                         (
                             "Durasi fokus",
-                            96.,
+                            94.,
                             state.data.settings.focus_minutes,
                             [15, 25, 45],
                             Action::SetFocusMinutes as fn(u32) -> Action,
                         ),
                         (
                             "Jeda setelah sesi",
-                            151.,
+                            152.,
                             state.data.settings.focus_break_minutes,
                             [3, 5, 10],
                             Action::SetBreakMinutes as fn(u32) -> Action,
                         ),
                     ] {
-                        label(c, i18n::tr(title), (x, y, w), (10.5, 600, 0xbcbcc0, 0));
-                        let button = (w - 12.) / 3.;
-                        for (i, minutes) in options.into_iter().enumerate() {
-                            let b = (x + i as f32 * (button + 6.), y + 18., button, 28.);
-                            let dy = self.figma_toggle_plate(
-                                c,
-                                b,
-                                8.,
-                                make_action(minutes),
+                        label(
+                            c,
+                            i18n::tr(title),
+                            (x, y, w),
+                            (10.5, 600, surface::GHOST_INK, 0),
+                        );
+                        let items = options.map(|minutes| {
+                            (
+                                i18n::format!("{} mnt", "{} min", minutes),
                                 selected == minutes,
-                            );
-                            label(
-                                c,
-                                &i18n::format!("{} mnt", "{} min", minutes),
-                                (b.0, b.1 + 4. + dy, b.2),
-                                (10.5, 700, 0xffffff, 1),
-                            );
-                        }
+                                make_action(minutes),
+                            )
+                        });
+                        surface::segmented_bar(self, c, (x, y + 18., w, 32.), items);
                     }
                 } else if !done {
                     let subtitle = if is_break {
@@ -1657,18 +2044,23 @@ impl Window {
                             focus::duration(state) / 60
                         )
                     };
-                    label(c, &subtitle, (x, 105., w), (11., 600, 0xbcbcc0, 0));
+                    label(
+                        c,
+                        &subtitle,
+                        (x, 102., w),
+                        (11., 600, surface::GHOST_INK, 0),
+                    );
                 }
             }
             let today = Local::now().format("%Y-%m-%d").to_string();
             let seconds = state.data.focus_history.get(&today).copied().unwrap_or(0);
             let count = state.data.focus.completed.get(&today).copied().unwrap_or(0);
-            c.rect(73., 228., width - 92., 35., 10., 0x1c1c1e);
+            surface::hairline_h(c, 73., 230., width - 92.);
             label(
                 c,
                 i18n::tr("Hari ini"),
-                (85., 237., 68.),
-                (11., 700, 0xffffff, 0),
+                (73., 240., 68.),
+                (11.5, 700, 0xffffff, 0),
             );
             let summary = if seconds >= 3600 {
                 i18n::format!(
@@ -1689,8 +2081,8 @@ impl Window {
             label(
                 c,
                 &summary,
-                (164., 237., width - 195.),
-                (11., 600, 0xc9c9cd, 4),
+                (152., 240., width - 171.),
+                (11., 600, surface::GHOST_INK, 4),
             );
         }
     }
@@ -1700,32 +2092,54 @@ impl Window {
             label(
                 c,
                 i18n::tr("Pilih tugas"),
-                (x, 31., w - 85.),
-                (13., 700, 0xffffff, 0),
+                (x, 24., w - 85.),
+                (14., 700, 0xffffff, 0),
             );
             for (icon, dx, action) in [
                 ("chevron-up", 84., Action::FocusTaskScroll(-1)),
                 ("chevron-down", 56., Action::FocusTaskScroll(1)),
                 ("x", 28., Action::FocusTaskMenu),
             ] {
-                let b = (x + w - dx, 27., 25., 24.);
-                let dy = self.figma_plate(c, b, 7., action);
-                c.icon_centered(icon, (b.0, b.1 + dy, b.2, b.3), 13.);
+                let b = (x + w - dx, 22., 25., 24.);
+                surface::icon_ghost(
+                    self,
+                    c,
+                    b,
+                    7.,
+                    icon,
+                    13.,
+                    surface::GHOST_INK,
+                    INK,
+                    surface::GHOST_HOVER_FILL,
+                    action,
+                );
             }
-            let b = (x, 55., w, 30.);
-            let dy = self.figma_toggle_plate(
-                c,
-                b,
+            let free_b = (x, 52., w, 30.);
+            let free_sel = state.data.focus.task.is_none();
+            let free_hover = c.hover_amount(free_b, self.figma_hover(free_b));
+            c.rect(
+                free_b.0,
+                free_b.1,
+                free_b.2,
+                free_b.3,
                 8.,
-                Action::FocusTask(None),
-                state.data.focus.task.is_none(),
+                motion::mix(
+                    if free_sel {
+                        surface::TONAL_ACTIVE
+                    } else {
+                        surface::TONAL
+                    },
+                    0x313a4d,
+                    free_hover,
+                ),
             );
             label(
                 c,
                 i18n::tr("Sesi bebas"),
-                (x + 9., 61. + dy, w - 18.),
+                (x + 10., 58., w - 20.),
                 (11., 600, 0xffffff, 0),
             );
+            self.figma_hit(free_b, Action::FocusTask(None));
             let mut displayed = false;
             for (row, (index, task)) in state
                 .data
@@ -1738,27 +2152,39 @@ impl Window {
                 .enumerate()
             {
                 displayed = true;
-                let b = (x, 92. + row as f32 * 36., w, 30.);
-                let dy = self.figma_toggle_plate(
-                    c,
-                    b,
-                    8.,
-                    Action::FocusTask(Some(index)),
-                    state.data.focus.task == Some(index),
-                );
+                let b = (x, 88. + row as f32 * 36., w, 30.);
+                let sel = state.data.focus.task == Some(index);
+                let hover = c.hover_amount(b, self.figma_hover(b));
+                if sel || hover > 0.01 {
+                    let a = (if sel { 1. } else { hover } * 255.)
+                        .round()
+                        .clamp(1., 255.) as u32;
+                    let rgb = if sel {
+                        motion::mix(surface::TONAL_ACTIVE, 0x313a4d, hover)
+                    } else {
+                        surface::TONAL
+                    };
+                    c.rect(b.0, b.1, b.2, b.3, 8., (a << 24) | rgb);
+                }
+                let label_text = if task.workspace.is_empty() {
+                    task.text.clone()
+                } else {
+                    format!("{} · {}", task.text, task.workspace)
+                };
                 c.design_text(
-                    &task.text,
-                    (x + 9., b.1 + 5. + dy, w - 18., 21.),
+                    &label_text,
+                    (x + 10., b.1 + 5., w - 20., 21.),
                     (11., 600, 0),
                     0xffffff,
                 );
+                self.figma_hit(b, Action::FocusTask(Some(index)));
             }
             if !displayed {
                 label(
                     c,
                     i18n::tr("Belum ada tugas aktif"),
-                    (x + 9., 99., w - 18.),
-                    (11., 500, 0xbcbcc0, 0),
+                    (x + 10., 96., w - 20.),
+                    (11., 500, surface::GHOST_INK, 0),
                 );
             }
         }
@@ -2053,7 +2479,15 @@ impl Window {
             let date_width = c.design_measure(&date, 2000., (15., 600, 0)).0;
             let date_size = (15. * 184. / date_width.max(1.)).clamp(12., 15.);
             label(c, &date, (71., 54., 184.), (date_size, 600, 0xffffff, 0));
-            c.rect(276., 18., 1., 53., 0., 0x434343);
+            let glass = self.idle_glass();
+            c.rect(
+                276.,
+                18.,
+                1.,
+                53.,
+                0.,
+                if glass > 0.01 { 0x38ffffff } else { 0x434343 },
+            );
             let done = state.data.tasks.iter().filter(|t| t.done).count();
             for (name, y, text, ratio, ink) in [
                 (
@@ -2084,7 +2518,14 @@ impl Window {
                     (292., y, 20., 20.),
                 );
                 label(c, &text, (317., y + 1., 84.), (8., 600, 0xffffff, 0));
-                c.rect(317., y + 14., 65., 3., 1.5, 0xd9d9d9);
+                c.rect(
+                    317.,
+                    y + 14.,
+                    65.,
+                    3.,
+                    1.5,
+                    if glass > 0.01 { 0x38ffffff } else { 0xd9d9d9 },
+                );
                 c.rect(317., y + 14., 65. * ratio.clamp(0., 1.), 3., 1.5, ink);
             }
             mono_badge(c, "music-notes", (292., 66., 20., 20.));
@@ -2172,6 +2613,7 @@ mod compact_context_tests {
             is_water: true,
             page: 3,
             url: String::new(),
+            workspace: String::new(),
         };
         activity.observe_alert(Some(&alert));
         assert_eq!(
@@ -2223,6 +2665,7 @@ mod compact_context_tests {
             is_water: true,
             page: 3,
             url: String::new(),
+            workspace: String::new(),
         };
         state.observe_alert(Some(&alert));
         assert_eq!(state.page(Some(3), true, true, 2), 3);
@@ -2232,5 +2675,67 @@ mod compact_context_tests {
         assert_eq!(state.page(Some(3), true, true, 2), 0);
         state.observe(false, false);
         assert_eq!(state.page(None, false, false, 2), 2);
+    }
+    #[test]
+    fn elastic_sidebar_fits_all_pages_without_scroll_or_overlap() {
+        let count = super::SIDEBAR_ICONS.len();
+        assert_eq!(crate::sidebar_max_scroll(count), 0.);
+        let available = crate::sidebar_bottom() - crate::SIDEBAR_TOP;
+        for active in 0..count {
+            let mut selections = [0.; 8];
+            selections[active] = 1.;
+            let slots = super::sidebar_rail_slots(selections, [0.; 8], available);
+            assert!((slots[0].0 - crate::SIDEBAR_TOP).abs() < 0.01);
+            assert!((slots[active].1 - crate::SIDEBAR_ACTIVE).abs() < 0.01);
+            for (i, &(_, h)) in slots.iter().enumerate() {
+                let expected = if i == active {
+                    crate::SIDEBAR_ACTIVE
+                } else {
+                    crate::SIDEBAR_INACTIVE
+                };
+                assert!((h - expected).abs() < 0.01);
+            }
+            for pair in slots.windows(2) {
+                assert!(pair[0].0 + pair[0].1 < pair[1].0);
+            }
+            let last = slots[count - 1];
+            assert!((last.0 + last.1 - crate::sidebar_bottom()).abs() < 0.01);
+            assert!(
+                last.0 + last.1 + crate::SIDEBAR_SETTINGS_GAP <= crate::sidebar_settings_y() + 0.01
+            );
+
+            let hover_idx = (active + 1) % count;
+            let mut hovers = [0.; 8];
+            hovers[hover_idx] = 1.;
+            let hovered_slots = super::sidebar_rail_slots(selections, hovers, available);
+            assert!(hovered_slots[hover_idx].1 > crate::SIDEBAR_INACTIVE);
+            let last_hovered = hovered_slots[count - 1];
+            assert!(last_hovered.0 + last_hovered.1 <= crate::sidebar_bottom() + 0.01);
+        }
+        assert_eq!(super::with_alpha(0x7ba4f2, 0.), None);
+        assert_eq!(super::with_alpha(0x7ba4f2, 1.), Some(0xff7ba4f2));
+    }
+
+    #[test]
+    fn sidebar_solid_fills_meet_white_icon_contrast() {
+        let contrast_with_white = |rgb: u32| (1.0 + 0.05) / (super::relative_luminance(rgb) + 0.05);
+        let idle = crate::media::Track::default();
+        for &(page, _) in &super::SIDEBAR_ICONS {
+            let fill = super::sidebar_page_fill(page, &idle);
+            let ratio = contrast_with_white(fill);
+            assert!(
+                ratio >= 3.4,
+                "page {page} solid fill #{fill:06x} contrast {ratio:.2}:1 < 3.4:1"
+            );
+        }
+        for raw in [0xffffff, 0xf5f5dc, 0x75e6ba, 0x000000, 0x090a0c] {
+            let clamped = super::clamp_solid_badge_fill(raw);
+            let ratio = contrast_with_white(clamped);
+            assert!(
+                ratio >= 3.8,
+                "dynamic cover #{raw:06x} -> #{clamped:06x} contrast {ratio:.2}:1"
+            );
+            assert!(super::relative_luminance(clamped) >= 0.03);
+        }
     }
 }

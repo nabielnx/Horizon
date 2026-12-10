@@ -1,5 +1,5 @@
 use crate::*;
-use chrono::Datelike;
+use chrono::{Datelike, Timelike};
 impl Window {
     pub(super) unsafe fn paint(&mut self) -> Result<()> {
         let Some(c) = self.canvas.take() else {
@@ -64,10 +64,19 @@ impl Window {
             if !self.companion_visible() {
                 self.companion.hide();
             }
+            let idle_glass = self.idle_glass();
+            let idle_opacity = (f32::from(s.opacity_for(6)) * (1. - self.peek)
+                + f32::from(s.opacity_for(7)) * self.peek)
+                .round() as u8;
+            let idle_glass_alpha = render::compact_glass_alpha(idle_opacity);
+            let outline = shell_outline(self);
             if !self.settings && self.alpha_shell {
-                if let Err(error) =
-                    c.begin_shell_palette(self.palette.sample(now), shell_outline(self))
-                {
+                if let Err(error) = c.begin_shell_surface(
+                    self.palette.sample(now),
+                    outline,
+                    idle_glass,
+                    idle_glass_alpha,
+                ) {
                     self.canvas = Some(c);
                     return Err(error);
                 }
@@ -114,10 +123,18 @@ impl Window {
                     0xcbd4dc,
                 );
             }
+            self.draw_tooltip(&c, &state);
+            if idle_glass > 0.001 {
+                c.draw_shell_glass_rim(outline, idle_glass);
+            }
             c.finish_shell_clip();
             if self.show_monitor_badges() {
-                self.monitor
-                    .draw_badges(&c, monitor::Badges::new(shell_outline(self)));
+                self.monitor.draw_badges_glass(
+                    &c,
+                    monitor::Badges::new(outline),
+                    idle_glass,
+                    idle_glass_alpha,
+                );
             }
             let result = c.end();
             self.canvas = Some(c);
@@ -143,33 +160,31 @@ impl Window {
         primary: bool,
         accent: Option<u32>,
     ) {
-        unsafe {
-            let hover = self.pointer.0 >= x
-                && self.pointer.0 < x + w
-                && self.pointer.1 >= y
-                && self.pointer.1 < y + h;
-            let rad = (h as f32 / 2.).min(8.);
-            let offset = c.control_glass(
-                x as f32,
-                y as f32,
-                w as f32,
-                h as f32,
-                rad,
-                accent.or_else(|| (!self.settings).then(|| page_accent(self.page))),
-                hover,
-                primary,
-            );
-            c.center(
-                label,
-                x as f32,
-                y as f32 + (h as f32 - 12.) / 2. + offset,
-                w as f32,
-                11.,
-                true,
-                if primary || hover { 0xffffff } else { 0xe2e8f0 },
-            );
-            self.hit(x, y, w, h, action);
-        }
+        let hover = self.pointer.0 >= x
+            && self.pointer.0 < x + w
+            && self.pointer.1 >= y
+            && self.pointer.1 < y + h;
+        let rad = (h as f32 / 2.).min(8.);
+        let offset = c.control_glass(
+            x as f32,
+            y as f32,
+            w as f32,
+            h as f32,
+            rad,
+            accent.or_else(|| (!self.settings).then(|| page_accent(self.page))),
+            hover,
+            primary,
+        );
+        c.center(
+            label,
+            x as f32,
+            y as f32 + (h as f32 - 12.) / 2. + offset,
+            w as f32,
+            11.,
+            true,
+            if primary || hover { 0xffffff } else { 0xe2e8f0 },
+        );
+        self.hit(x, y, w, h, action);
     }
     pub(super) unsafe fn icon_button(
         &mut self,
@@ -180,48 +195,46 @@ impl Window {
         action: Action,
         selected: bool,
     ) {
-        unsafe {
-            let hover = self.pointer.0 >= x
-                && self.pointer.0 < x + 38
-                && self.pointer.1 >= y
-                && self.pointer.1 < y + 38;
-            let draw_y = y;
-            let offset = c.control_glass(
-                x as f32,
-                draw_y as f32,
-                38.,
-                38.,
-                10.,
-                Some(button_accent(self.page, action)),
-                hover,
-                selected,
+        let hover = self.pointer.0 >= x
+            && self.pointer.0 < x + 38
+            && self.pointer.1 >= y
+            && self.pointer.1 < y + 38;
+        let draw_y = y;
+        let offset = c.control_glass(
+            x as f32,
+            draw_y as f32,
+            38.,
+            38.,
+            10.,
+            Some(button_accent(self.page, action)),
+            hover,
+            selected,
+        );
+        if name == "heart" && selected {
+            c.icon_filled(
+                "heart",
+                x as f32 + 10.,
+                draw_y as f32 + 10. + offset,
+                18.,
+                0xff4272,
             );
-            if name == "heart" && selected {
-                c.icon_filled(
-                    "heart",
-                    x as f32 + 10.,
-                    draw_y as f32 + 10. + offset,
-                    18.,
-                    0xff4272,
-                );
-            } else {
-                c.icon(
-                    name,
-                    x as f32 + 10.,
-                    draw_y as f32 + 10. + offset,
-                    18.,
-                    match name {
-                        "mic-2" => 0xfff396bf,
-                        "play" | "pause" | "external-link" | "plus" => 0xff81dfb5,
-                        "folder" | "rotate-ccw" => 0xffedc783,
-                        "copy" => 0xff9ecafa,
-                        "heart" => 0xfff3a1b9,
-                        _ => 0xffe0e9f0,
-                    },
-                );
-            }
-            self.hit(x, y, 38, 38, action);
+        } else {
+            c.icon(
+                name,
+                x as f32 + 10.,
+                draw_y as f32 + 10. + offset,
+                18.,
+                match name {
+                    "mic-2" => 0xfff396bf,
+                    "play" | "pause" | "external-link" | "plus" => 0xff81dfb5,
+                    "folder" | "rotate-ccw" => 0xffedc783,
+                    "copy" => 0xff9ecafa,
+                    "heart" => 0xfff3a1b9,
+                    _ => 0xffe0e9f0,
+                },
+            );
         }
+        self.hit(x, y, 38, 38, action);
     }
     unsafe fn draw_notch(&mut self, c: &Canvas, state: &Shared) {
         unsafe {
@@ -269,7 +282,7 @@ impl Window {
                     let btn_x = width - pad - 38.;
                     if let Some(alert) = &state.alert {
                         let icon = if alert.is_water { "droplet" } else { "bell" };
-                        let icon_color = if alert.is_water { 0x5fe0fa } else { 0xfa5f5f };
+                        let icon_color = if alert.is_water { 0x5cb8d1 } else { 0xe0858c };
                         let alert_w = if alert.is_water {
                             (width - pad * 2. - 168.).max(80.)
                         } else {
@@ -288,16 +301,17 @@ impl Window {
                         c.text(&alert.text, pad + 28., 36., alert_w, 13., true, INK);
                         let close_x = (width - pad - 44.) as i32;
                         if alert.is_water {
+                            let cup_label = format!("+{} ml", s.cup.max(50));
                             self.mini_button(
                                 c,
-                                "+250 ml",
+                                &cup_label,
                                 close_x - 80,
                                 22,
                                 72,
                                 28,
                                 Action::Drink,
                                 true,
-                                Some(0x5fe0fa),
+                                Some(0x5cb8d1),
                             );
                         }
                         self.mini_button(
@@ -857,7 +871,6 @@ impl Window {
                         let lyrics_x = x + player_w + 22.;
                         let lyrics_w = (cw - player_w - 22.).max(150.);
 
-                        // --- LEFT COLUMN: MEDIA PLAYER ---
                         let cover_size = 54.;
                         let cover_x = x;
                         let cover_y = 36.;
@@ -1015,10 +1028,8 @@ impl Window {
                             is_fav,
                         );
 
-                        // Divider line
                         c.rect(x + player_w + 11., 36., 1., 170., 0.5, 0x1c2127);
 
-                        // --- RIGHT COLUMN: SYNCED LYRICS ---
                         if s.show_lyrics {
                             if track.lyrics.is_empty() {
                                 c.text(
@@ -1087,7 +1098,6 @@ impl Window {
                                 for (slot, line_i) in window.enumerate() {
                                     let offset = line_i as i32 - curr_i as i32;
                                     if offset == 0 {
-                                        // Active line — karaoke scroll effect
                                         if let Some(curr) = track.lyrics.get(curr_i) {
                                             c.lyric_scroll(
                                                 &curr.text,
@@ -1101,27 +1111,23 @@ impl Window {
                                             );
                                         }
                                     } else {
-                                        // Context lines — fade by distance from active
                                         let y = if offset < 0 {
-                                            // Past lines above active
                                             active_y + offset as f32 * row_h
                                         } else {
-                                            // Future lines below active (gap for 30px active row)
                                             active_y + 30. + (offset - 1) as f32 * row_h
                                         };
                                         if y < 36. || y + ctx_size > 210. {
                                             continue;
                                         }
                                         let dist = offset.unsigned_abs();
-                                        // dist=1 brightest context, gets dimmer further out
                                         let col = match (offset < 0, dist) {
-                                            (true, 1) => 0x6e7681,  // 1 before  — light muted
-                                            (true, 2) => 0x505b68,  // 2 before
-                                            (true, _) => 0x3d4652,  // 3+ before — very dim
-                                            (false, 1) => 0x87939f, // 1 after   — lightest future
-                                            (false, 2) => 0x6b7785, // 2 after
-                                            (false, 3) => 0x505b68, // 3 after
-                                            (false, _) => 0x3d4652, // 4+ after  — very dim
+                                            (true, 1) => 0x6e7681,
+                                            (true, 2) => 0x505b68,
+                                            (true, _) => 0x3d4652,
+                                            (false, 1) => 0x87939f,
+                                            (false, 2) => 0x6b7785,
+                                            (false, 3) => 0x505b68,
+                                            (false, _) => 0x3d4652,
                                         };
                                         if let Some(line) = track.lyrics.get(line_i) {
                                             c.text(
@@ -1170,107 +1176,112 @@ impl Window {
                 monitor::PAGE => self.draw_monitor(c, s),
                 _ => {}
             }
+            self.draw_expanded_alert_pill(c, state, width);
         }
     }
 
     pub(super) unsafe fn draw_water(&mut self, c: &Canvas, state: &Shared) {
-        unsafe {
-            let s = &state.data.settings;
-            let width = s.width as f32;
-            let x = 70.;
-            let cw = width - 88.;
-            let card_y = 26.0;
-            let card_h = panel_height(s) as f32 - card_y - 16.;
+        let s = &state.data.settings;
+        let width = s.width as f32;
+        let x = 70.;
+        let cw = width - 88.;
+        let card_y = 24.0;
+        let card_h = panel_height(s) as f32 - card_y - 14.;
 
-            // Smoked glass container with 1px top specular highlight
-            c.rect(x, card_y, cw, card_h, 12., 0x191919);
-            c.outline(x, card_y, cw, card_h, 12., 0x1e232b);
-            c.glass_edge(x, card_y, cw, card_h, 12., 0.);
-            c.rect(x + 12., card_y + 1., cw - 24., 1., 0.5, 0x18ffffff);
+        let seconds = std::time::SystemTime::now()
+            .duration_since(std::time::UNIX_EPOCH)
+            .map(|d| d.as_secs_f64())
+            .unwrap_or(0.);
 
-            // Monotonic time for live undulating wave animation
-            let seconds = std::time::SystemTime::now()
-                .duration_since(std::time::UNIX_EPOCH)
-                .map(|d| d.as_secs_f64())
-                .unwrap_or(0.);
+        let remaining_ml = s.water_goal.saturating_sub(state.data.water);
+        let fraction = (remaining_ml as f32 / s.water_goal as f32).clamp(0., 1.);
+        if self.water_fill < 0. {
+            self.water_fill = fraction;
+        }
+        let visible_fill = if s.motion && !self.offscreen {
+            self.water_fill
+        } else {
+            fraction
+        };
 
-            let remaining_ml = s.water_goal.saturating_sub(state.data.water);
-            let fraction = (remaining_ml as f32 / s.water_goal as f32).clamp(0., 1.);
-            if self.water_fill < 0. {
-                self.water_fill = fraction;
-            }
-            let visible_fill = if s.motion && !self.offscreen {
-                self.water_fill
-            } else {
-                fraction
-            };
+        let narrow = cw < 380.;
+        let stage_x = x + if narrow { 4. } else { 6. };
+        let stage_w = if narrow {
+            (cw * 0.24).clamp(56., 76.)
+        } else {
+            174.0f32.min(cw * 0.38)
+        };
+        let bottle_w = if narrow {
+            (stage_w - 8.).clamp(44., 64.)
+        } else {
+            84.0f32.min(stage_w - 44.)
+        };
+        let bottle_h = card_h - 18.;
+        let bottle_x = if narrow {
+            stage_x + (stage_w - bottle_w) * 0.5
+        } else {
+            stage_x + (stage_w - bottle_w)
+        };
+        let bottle_y = card_y + 10.;
 
-            // --- LEFT COLUMN: HERO WATER BOTTLE STAGE ---
-            let stage_x = x + 16.;
-            let stage_w = 170.0f32.min(cw * 0.38);
-            let bottle_w = 84.0f32.min(stage_w - 44.);
-            let bottle_h = card_h - 28.;
-            let bottle_x = stage_x + (stage_w - bottle_w);
-            let bottle_y = card_y + 14.; // Aligned flush with right column header (card_y + 14.)
+        let info_x = stage_x + 2.;
+        let info_w = (bottle_x - stage_x - 8.).max(54.);
+        let pct_left = ((visible_fill * 100.).round() as u32).min(100);
+        let water_accent = 0x5cb8d1;
 
-            // Sisa Air display placed beside the bottle (left column) in pure crisp white
-            let info_x = stage_x + 2.;
-            let info_w = (bottle_x - stage_x - 8.).max(54.);
-            let pct_left = ((visible_fill * 100.).round() as u32).min(100);
-
+        if !narrow {
             if remaining_ml > 0 {
                 c.text(
-                    i18n::tr("SISA AIR"),
+                    i18n::tr("Sisa air"),
                     info_x,
                     bottle_y + 2.,
                     info_w,
-                    9.0,
+                    9.5,
                     true,
-                    0x8294a5,
+                    MUTED,
                 );
                 let sisa_str = format!("{} ml", remaining_ml);
-                c.text(
-                    &sisa_str,
-                    info_x,
-                    bottle_y + 14.,
-                    info_w,
-                    15.0,
-                    true,
-                    0xffffff,
-                );
+                c.text(&sisa_str, info_x, bottle_y + 15., info_w, 15.0, true, INK);
                 let pct_str = i18n::format!("{}% tersisa", "{}% remaining", pct_left);
                 c.text(
                     &pct_str,
                     info_x,
-                    bottle_y + 34.,
+                    bottle_y + 35.,
                     info_w,
                     9.5,
                     false,
-                    0xd1d5db,
+                    0xb8c2ce,
                 );
             } else {
-                c.text("STATUS", info_x, bottle_y + 2., info_w, 9.0, true, 0x8294a5);
                 c.text(
-                    i18n::tr("HABIS"),
+                    i18n::tr("Status"),
                     info_x,
-                    bottle_y + 14.,
+                    bottle_y + 2.,
+                    info_w,
+                    9.5,
+                    true,
+                    MUTED,
+                );
+                c.text(
+                    i18n::tr("Selesai"),
+                    info_x,
+                    bottle_y + 15.,
                     info_w,
                     15.0,
                     true,
-                    0x5ffa88,
+                    render::TASK_ACCENT,
                 );
                 c.text(
                     i18n::tr("Target tercapai"),
                     info_x,
-                    bottle_y + 34.,
+                    bottle_y + 35.,
                     info_w,
                     9.5,
                     false,
-                    0xd1d5db,
+                    0xb8c2ce,
                 );
             }
 
-            // Measurement Ticks on the left side of the bottle body
             let body_top = bottle_y + 16.;
             let body_h = bottle_h - 16.;
             let inner_h = body_h - 4.;
@@ -1291,8 +1302,8 @@ impl Window {
                     format!("{}m", dynamic_ml as u32)
                 };
 
-                let tick_col = if reached { 0x3de8ff } else { 0x22323e };
-                let text_col = if reached { 0x3de8ff } else { 0x485a6a };
+                let tick_col = if reached { water_accent } else { 0x5c6a78 };
+                let text_col = if reached { water_accent } else { 0x8a99a8 };
 
                 c.line(
                     (bottle_x - 14., y_tick),
@@ -1309,227 +1320,216 @@ impl Window {
                     reached,
                     text_col,
                 );
-                if reached {
-                    c.rect(bottle_x - 5., y_tick - 1., 2., 2., 1., 0x3de8ff);
-                }
             }
-
-            // Render living water bottle with undulating waves and bubbles
-            c.water_bottle(
-                bottle_x,
-                bottle_y,
-                bottle_w,
-                bottle_h,
-                visible_fill,
-                seconds,
-                s.motion,
-            );
-
-            // Interactive tap-to-drink hit region on the bottle itself
-            self.hit(
-                bottle_x as i32,
-                bottle_y as i32,
-                bottle_w as i32,
-                bottle_h as i32,
-                Action::Drink,
-            );
-
-            // Vertical column divider
-            let divider_x = stage_x + stage_w + 14.;
-            c.rect(divider_x, card_y + 16., 1., card_h - 32., 0.5, 0x1a232c);
-
-            // --- RIGHT COLUMN: METRICS & CONTROLS ---
-            let right_x = divider_x + 18.;
-            let right_w = (x + cw - 18. - right_x).max(120.);
-
-            // Header: Droplet Icon + i18n::tr("HIDRASI")
-            c.icon("droplet", right_x, card_y + 14., 14., 0x3de8ff);
-            c.text(
-                i18n::tr("HIDRASI"),
-                right_x + 20.,
-                card_y + 14.,
-                120.,
-                11.0,
-                true,
-                0x3de8ff,
-            );
-
-            // Hero metric display
-            let val_str = format!("{} ml", state.data.water);
-            c.text(
-                &val_str,
-                right_x,
-                card_y + card_h * 0.22,
-                200.,
-                24.0,
-                true,
-                0xf0f6fc,
-            );
-            let pct_drunk =
-                ((state.data.water as f32 / s.water_goal as f32).min(1.0) * 100.).round() as u32;
-            let sub_str = i18n::format!(
-                "{}% diminum · Target {} ml",
-                "{}% consumed · Goal {} ml",
-                pct_drunk,
-                s.water_goal
-            );
-            c.text(
-                &sub_str,
-                right_x,
-                card_y + card_h * 0.36,
-                right_w,
-                10.5,
-                false,
-                0x8294a5,
-            );
-
-            // Separator line
-            c.rect(right_x, card_y + card_h * 0.47, right_w, 1., 0.5, 0x303030);
-
-            // Quick Drink Pill Deck: 4 Buttons (-150, -250, -500, Reset)
-            let btn_y = (card_y + card_h - 90.) as i32;
-            let btn_gap = 6.0f32;
-            let btn_w = ((right_w - btn_gap * 3.) / 4.).floor() as i32;
-
-            let b1 = right_x.round() as i32;
-            let b2 = (right_x + (btn_w as f32 + btn_gap)).round() as i32;
-            let b3 = (right_x + (btn_w as f32 + btn_gap) * 2.).round() as i32;
-            let b4 = (right_x + (btn_w as f32 + btn_gap) * 3.).round() as i32;
-
-            self.mini_button(
-                c,
-                "-150",
-                b1,
-                btn_y,
-                btn_w,
-                30,
-                Action::DrinkAmount(150),
-                false,
-                None,
-            );
-
-            // Selected quick action uses the same opaque petrol material.
-            let b2_hover = self.pointer.0 >= b2
-                && self.pointer.0 < b2 + btn_w
-                && self.pointer.1 >= btn_y
-                && self.pointer.1 < btn_y + 30;
-            let offset = c.control_glass(
-                b2 as f32,
-                btn_y as f32,
-                btn_w as f32,
-                30.,
-                8.,
-                Some(render::WATER_FILL),
-                b2_hover,
-                true,
-            );
-            c.center(
-                "-250",
-                b2 as f32,
-                btn_y as f32 + (30. - 12.) / 2. + offset,
-                btn_w as f32,
-                11.,
-                true,
-                0xffffff,
-            );
-            self.hit(b2, btn_y, btn_w, 30, Action::DrinkAmount(250));
-
-            self.mini_button(
-                c,
-                "-500",
-                b3,
-                btn_y,
-                btn_w,
-                30,
-                Action::DrinkAmount(500),
-                false,
-                None,
-            );
-
-            // Button 4: Reset (centered rotate-ccw SVG icon + typography)
-            let b4_hover = self.pointer.0 >= b4
-                && self.pointer.0 < b4 + btn_w
-                && self.pointer.1 >= btn_y
-                && self.pointer.1 < btn_y + 30;
-            let rad = (30.0f32 / 2.).min(8.);
-            let offset = c.control_glass(
-                b4 as f32,
-                btn_y as f32,
-                btn_w as f32,
-                30.,
-                rad,
-                Some(render::WATER_FILL),
-                b4_hover,
-                false,
-            );
-            let b4_col = if b4_hover { 0xffffff } else { 0xe2e8f0 };
-            let reset_text = "Reset";
-            let icon_sz = 10.0f32;
-            let gap = 4.0f32;
-            let text_w = c.measure_text(reset_text, 10.5, true);
-            let total_w = icon_sz + gap + text_w;
-            if btn_w as f32 >= total_w + 6.0 {
-                let start_x = b4 as f32 + (btn_w as f32 - total_w) * 0.5;
-                let icon_y = btn_y as f32 + (30.0 - icon_sz) * 0.5 + offset;
-                let text_y = btn_y as f32 + (30.0 - 12.0) * 0.5 + offset;
-                c.icon("rotate-ccw", start_x, icon_y, icon_sz, b4_col);
-                c.text(
-                    reset_text,
-                    start_x + icon_sz + gap,
-                    text_y,
-                    text_w + 4.0,
-                    10.5,
-                    true,
-                    b4_col,
-                );
-            } else {
-                c.center(
-                    reset_text,
-                    b4 as f32,
-                    btn_y as f32 + (30.0 - 12.0) * 0.5 + offset,
-                    btn_w as f32,
-                    10.5,
-                    true,
-                    b4_col,
-                );
-            }
-            self.hit(b4, btn_y, btn_w, 30, Action::ResetWater);
-
-            // Primary Action Button: 100% full opacity solid button [ - Minum Air (-250 ml) ]
-            let prim_y = (card_y + card_h - 50.) as i32;
-            let prim_x = right_x.round() as i32;
-            let prim_w = right_w.round() as i32;
-            let prim_hover = self.pointer.0 >= prim_x
-                && self.pointer.0 < prim_x + prim_w
-                && self.pointer.1 >= prim_y
-                && self.pointer.1 < prim_y + 36;
-            let draw_prim_y = prim_y;
-
-            let cup_amount = s.cup.max(100);
-            let drink_label =
-                i18n::format!("- Minum Air (-{} ml)", "- Drink water (-{} ml)", cup_amount);
-
-            let offset = c.control_glass(
-                prim_x as f32,
-                draw_prim_y as f32,
-                prim_w as f32,
-                36.,
-                9.,
-                Some(render::WATER_FILL),
-                prim_hover,
-                true,
-            );
-            c.center(
-                &drink_label,
-                prim_x as f32,
-                draw_prim_y as f32 + 8.5 + offset,
-                prim_w as f32,
-                12.0,
-                true,
-                0xffffff,
-            );
-            self.hit(prim_x, prim_y, prim_w, 36, Action::Drink);
         }
+
+        c.water_bottle(
+            bottle_x,
+            bottle_y,
+            bottle_w,
+            bottle_h,
+            visible_fill,
+            seconds,
+            s.motion,
+        );
+
+        self.hit(
+            bottle_x as i32,
+            bottle_y as i32,
+            bottle_w as i32,
+            bottle_h as i32,
+            Action::Drink,
+        );
+
+        let divider_x = stage_x + stage_w + if narrow { 8. } else { 16. };
+        surface::hairline_v(c, divider_x, card_y + 10., card_h - 20.);
+
+        let right_x = divider_x + if narrow { 10. } else { 18. };
+        let right_pad = if narrow { 4. } else { 6. };
+        let right_w = (x + cw - right_pad - right_x).max(120.);
+        let cup_amount = s.cup.max(50);
+        let now = Local::now();
+        let done_goal = state.data.water >= s.water_goal;
+        let fill_accent = if done_goal {
+            render::TASK_ACCENT
+        } else {
+            water_accent
+        };
+
+        c.icon("droplet", right_x, card_y + 13., 14., fill_accent);
+        c.design_text(
+            i18n::tr("Hidrasi"),
+            (right_x + 20., card_y + 8., 96., 22.),
+            (15., 700, 0),
+            INK,
+        );
+
+        let reset_w = 50.;
+        let reset_b = (right_x + right_w - reset_w, card_y + 9., reset_w, 22.);
+        surface::ghost_button(
+            self,
+            c,
+            reset_b,
+            6.,
+            "Reset",
+            9.5,
+            if state.data.water > 0 {
+                surface::GHOST_INK
+            } else {
+                MUTED
+            },
+            INK,
+            surface::GHOST_HOVER_FILL,
+            Action::ResetWater,
+        );
+
+        let (rem_label, rem_ink) = if !s.water_enabled {
+            (i18n::tr("Pengingat mati").to_owned(), surface::GHOST_INK)
+        } else if done_goal {
+            (i18n::tr("Target tercapai").to_owned(), render::TASK_ACCENT)
+        } else if !active_hours(now.hour() as u8, s.water_start_hour, s.water_end_hour) {
+            (
+                i18n::format!("Aktif {:02}:00", "Active {:02}:00", s.water_start_hour),
+                surface::GHOST_INK,
+            )
+        } else {
+            let mins = if state.data.water_due > now.timestamp() {
+                ((state.data.water_due - now.timestamp()) + 59) / 60
+            } else if state.data.water_due == 0 {
+                i64::from(s.water_interval)
+            } else {
+                1
+            };
+            (
+                i18n::format!("Pengingat · {} mnt", "Reminder · {} min", mins),
+                0x7ecae0,
+            )
+        };
+        let rem_avail = right_w - reset_w - 92.;
+        if rem_avail >= 74. {
+            let rem_w =
+                (c.design_measure(&rem_label, 170., (9.5, 600, 0)).0 + 14.).clamp(74., rem_avail);
+            let rem_b = (reset_b.0 - 4. - rem_w, card_y + 9., rem_w, 22.);
+            surface::ghost_button(
+                self,
+                c,
+                rem_b,
+                6.,
+                &rem_label,
+                9.5,
+                rem_ink,
+                INK,
+                surface::GHOST_HOVER_FILL,
+                Action::Setting(11, 1),
+            );
+        }
+
+        let val_str = format!("{} ml", state.data.water);
+        let val_w = c.design_measure(&val_str, 160., (25., 700, 0)).0;
+        let metric_y = card_y + 42.;
+        c.design_text(
+            &val_str,
+            (right_x, metric_y, val_w + 4., 32.),
+            (25., 700, 0),
+            INK,
+        );
+        let goal_str = format!("/ {} ml", s.water_goal);
+        c.design_text(
+            &goal_str,
+            (
+                right_x + val_w + 6.,
+                metric_y + 12.,
+                (right_w - val_w - 58.).max(1.),
+                18.,
+            ),
+            (11., 500, 0),
+            MUTED,
+        );
+        let pct_drunk =
+            ((state.data.water as f32 / s.water_goal.max(1) as f32).min(1.0) * 100.).round() as u32;
+        c.design_text(
+            &format!("{pct_drunk}%"),
+            (right_x + right_w - 52., metric_y + 8., 52., 22.),
+            (15.5, 700, 4),
+            fill_accent,
+        );
+
+        let bar_y = card_y + 82.;
+        let bar_fill = (state.data.water as f32 / s.water_goal.max(1) as f32).clamp(0., 1.);
+        c.rect(right_x, bar_y, right_w, 4., 2., 0x1c222d);
+        if bar_fill > 0. {
+            c.rect(
+                right_x,
+                bar_y,
+                (right_w * bar_fill).max(4.),
+                4.,
+                2.,
+                fill_accent,
+            );
+        }
+
+        let cups = state.data.water / cup_amount;
+        let cups_str = i18n::format!("{} gelas hari ini", "{} cups today", cups);
+        c.design_text(
+            &cups_str,
+            (right_x, card_y + 92., right_w * 0.5, 16.),
+            (9.5, 500, 0),
+            MUTED,
+        );
+        let sched_str = i18n::format!(
+            "{:02}:00–{:02}:00 · tiap {} mnt",
+            "{:02}:00–{:02}:00 · every {}m",
+            s.water_start_hour,
+            s.water_end_hour,
+            s.water_interval
+        );
+        c.design_text(
+            &sched_str,
+            (right_x + right_w * 0.45, card_y + 92., right_w * 0.55, 16.),
+            (9., 500, 4),
+            MUTED,
+        );
+
+        surface::hairline_h(c, right_x, card_y + 115., right_w);
+
+        let btn_y = card_y + 127.;
+        let btn_gap = 6.0f32;
+        let btn_w = ((right_w - btn_gap * 3.) / 4.).floor();
+        let quick: [(&str, Action, bool); 4] = [
+            ("+150", Action::DrinkAmount(150), false),
+            ("+250", Action::DrinkAmount(250), cup_amount == 250),
+            ("+500", Action::DrinkAmount(500), false),
+            ("-100", Action::SubtractWater(100), false),
+        ];
+        for (i, (label, act, highlight)) in quick.into_iter().enumerate() {
+            let bx = right_x + i as f32 * (btn_w + btn_gap);
+            let b = (bx, btn_y, btn_w, 30.);
+            let is_undo = i == 3;
+            let ink = if is_undo && state.data.water == 0 {
+                MUTED
+            } else if is_undo {
+                surface::GHOST_INK
+            } else {
+                INK
+            };
+            surface::tonal_button(self, c, b, 8., label, 10.5, ink, highlight, act);
+        }
+
+        let prim_b = (right_x, card_y + 167., right_w, 36.);
+        let drink_label =
+            i18n::format!("+ Catat 1 gelas ({} ml)", "+ Log 1 cup ({} ml)", cup_amount);
+        surface::solid_button(
+            self,
+            c,
+            prim_b,
+            9.,
+            &drink_label,
+            11.5,
+            surface::WATER_PRIMARY,
+            surface::WATER_PRIMARY_HOVER,
+            surface::WATER_PRIMARY_INK,
+            Action::Drink,
+        );
     }
 }
 pub(super) fn clock(seconds: f64) -> String {
@@ -1552,28 +1552,29 @@ pub(super) fn format_file_size(bytes: u64) -> String {
 pub(super) fn file_category(ext: &str) -> (&'static str, u32, &'static str) {
     match ext {
         "png" | "jpg" | "jpeg" | "webp" | "bmp" | "ico" | "gif" | "svg" => {
-            ("sparkles", 0xfbbf24, i18n::tr("Gambar"))
+            ("image", 0xe5a95c, i18n::tr("Gambar"))
         }
         "txt" | "md" | "rs" | "json" | "log" | "py" | "js" | "ts" | "toml" | "yaml" | "yml"
-        | "html" | "css" | "c" | "cpp" | "sql" => ("file-text", 0x818cf8, i18n::tr("Dokumen/Kode")),
+        | "html" | "css" | "c" | "cpp" | "sql" => ("file-text", 0x9da9d8, i18n::tr("Dokumen/Kode")),
         "pdf" | "doc" | "docx" | "ppt" | "pptx" | "xls" | "xlsx" => {
-            ("file-text", 0xfb7185, i18n::tr("Dokumen"))
+            ("file-text", 0xe0858c, i18n::tr("Dokumen"))
         }
-        "zip" | "rar" | "7z" | "tar" | "gz" => ("folder", 0x34d399, i18n::tr("Arsip")),
-        "mp3" | "flac" | "wav" | "m4a" | "ogg" => ("music-2", 0xa78bfa, "Audio"),
-        "mp4" | "mkv" | "mov" | "avi" => ("play", 0x38bdf8, "Video"),
-        _ => ("folder", 0x94a3b8, i18n::tr("Berkas")),
+        "zip" | "rar" | "7z" | "tar" | "gz" => ("folder", 0x75d6a0, i18n::tr("Arsip")),
+        "mp3" | "flac" | "wav" | "m4a" | "ogg" => ("music-2", 0xb4a0d8, "Audio"),
+        "mp4" | "mkv" | "mov" | "avi" => ("play", 0x5cb8d1, "Video"),
+        _ => ("folder", 0x8e9aa7, i18n::tr("Berkas")),
     }
 }
 
 pub(super) fn page_accent(page: usize) -> u32 {
     match page {
         monitor::PAGE => monitor::CPU_COLOR,
-        1 => 0xfa5f5f,
-        2 => 0x818cf8,
-        3 => 0x5fe0fa,
+        assistant::PAGE => render::ASSISTANT_ACCENT,
+        1 => 0xe88b4f,
+        2 => 0xb89ee8,
+        3 => 0x5cb8d1,
         4 => render::TASK_ACCENT,
-        5 => 0xeec16c,
+        5 => 0xe5a95c,
         _ => 0xffffff,
     }
 }

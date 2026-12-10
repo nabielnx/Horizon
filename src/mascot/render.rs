@@ -2,8 +2,8 @@
 //! retained vector materials. Sleeping contours are authored separately and
 //! interpolate from the awake pose with matching control-point topology.
 use super::*;
-use crate::mascot_rig::{Point, Rig, SOLES};
-#[path = "mascot_deform.rs"]
+use crate::mascot::rig::{Point, Rig, SOLES};
+#[path = "deform.rs"]
 mod deform;
 
 pub(super) struct Art {
@@ -197,12 +197,16 @@ impl Canvas {
                 };
                 *cache = Some(art);
             }
-            let art = cache.as_mut().unwrap();
+            let Some(art) = cache.as_mut() else {
+                return;
+            };
             let rig = Rig::new(pose);
             if art.update(&rig).is_err() {
                 return;
             }
-            let (_, support, arm) = art.current.as_ref().unwrap();
+            let (Some((_, support, arm)), Some(body)) = (&art.current, &art.body_shapes) else {
+                return;
+            };
             let mut previous = Matrix3x2::default();
             self.target.GetTransform(&mut previous);
             let scale = (bounds.2 / 200.).min(bounds.3 / 120.);
@@ -213,7 +217,6 @@ impl Canvas {
                 )
                 * previous;
             let head = affine(|p| rig.head(p)) * base;
-            let body = art.body_shapes.as_ref().unwrap();
             // Each full-body posture owns its contacts. Feet rotate around
             // their soles while the thigh curves follow hip and ankle joints.
             self.target.SetTransform(&base);

@@ -1,9 +1,9 @@
 use crate::*;
 use spotify::SearchMode;
 
-pub(super) const ROWS: usize = 4;
+pub(crate) const ROWS: usize = 4;
 
-pub(super) fn edit_bounds(width: i32, mode: SearchMode) -> input::Bounds {
+pub(crate) fn edit_bounds(width: i32, mode: SearchMode) -> input::Bounds {
     let scale = (width as f32 / 591.).min(1.);
     let inset = if mode == SearchMode::Free { 402 } else { 442 };
     input::Bounds {
@@ -14,7 +14,7 @@ pub(super) fn edit_bounds(width: i32, mode: SearchMode) -> input::Bounds {
     }
 }
 
-pub(super) unsafe fn sync_edit(hwnd: HWND, w: &mut Window, width: i32, show: bool) {
+pub(crate) unsafe fn sync_edit(hwnd: HWND, w: &mut Window, width: i32, show: bool) {
     let visible =
         show && w.page == 0 && w.spotify_search_input_ready(w.shared.borrow().data.settings.motion);
     if visible && w.spotify_search.edit.is_invalid() {
@@ -71,7 +71,7 @@ pub(super) unsafe fn sync_edit(hwnd: HWND, w: &mut Window, width: i32, show: boo
 }
 
 impl Window {
-    pub(super) fn set_spotify_search_open(&mut self, open: bool) {
+    pub(crate) fn set_spotify_search_open(&mut self, open: bool) {
         self.spotify_search.open = open;
         self.focused = None;
         self.spotify_search_reveal.retarget(
@@ -82,7 +82,7 @@ impl Window {
         );
     }
 
-    pub(super) fn spotify_search_progress(&self, animated: bool) -> f32 {
+    pub(crate) fn spotify_search_progress(&self, animated: bool) -> f32 {
         if animated {
             self.spotify_search_reveal.sample(Instant::now())
         } else {
@@ -90,11 +90,11 @@ impl Window {
         }
     }
 
-    pub(super) fn spotify_search_input_ready(&self, animated: bool) -> bool {
+    pub(crate) fn spotify_search_input_ready(&self, animated: bool) -> bool {
         self.spotify_search.open && self.spotify_search_progress(animated) >= 0.985
     }
 
-    pub(super) fn spotify_search_contains(&self, x: i32, y: i32) -> bool {
+    pub(crate) fn spotify_search_contains(&self, x: i32, y: i32) -> bool {
         if self.settings || !self.expanded || self.page != 0 || !self.spotify_search.open {
             return false;
         }
@@ -105,7 +105,7 @@ impl Window {
     }
 }
 
-pub(super) unsafe fn spotify_search_action(hwnd: HWND, w: &mut Window, action: Action) {
+pub(crate) unsafe fn spotify_search_action(hwnd: HWND, w: &mut Window, action: Action) {
     let client_id = w.shared.borrow().data.settings.spotify_client_id.clone();
     let search = &mut w.spotify_search;
     match action {
@@ -212,7 +212,7 @@ pub(super) unsafe fn spotify_search_action(hwnd: HWND, w: &mut Window, action: A
     }
 }
 
-pub(super) unsafe fn spotify_search_update(hwnd: HWND, w: &mut Window) {
+pub(crate) unsafe fn spotify_search_update(hwnd: HWND, w: &mut Window) {
     let Some(result) = w.spotify_search.finish() else {
         return;
     };

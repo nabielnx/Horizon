@@ -14,10 +14,13 @@ use windows::{
 use windows_numerics::{Matrix3x2, Vector2};
 pub(super) const DESIGN_CENTERED: u8 = 5;
 #[cfg(test)]
-#[path = "mascot_render.rs"]
+#[path = "mascot/render.rs"]
 mod mascot_render;
 thread_local! {static FACTORY:OnceCell<ID2D1Factory>=const{OnceCell::new()};static FONTS:OnceCell<IDWriteFontCollection>=const{OnceCell::new()};static ICONS:RefCell<HashMap<&'static str,ID2D1Geometry>>=RefCell::new(HashMap::new());}
-thread_local! { static EYE_SLIT: OnceCell<ID2D1Geometry> = const { OnceCell::new() }; }
+thread_local! {
+    static MOON_SHAPE: OnceCell<ID2D1Geometry> = const { OnceCell::new() };
+    static CHARACTER_SHAPE: OnceCell<ID2D1Geometry> = const { OnceCell::new() };
+}
 unsafe fn factory() -> Result<ID2D1Factory> {
     FACTORY.with(|cell| {
         if let Some(f) = cell.get() {
@@ -44,14 +47,6 @@ unsafe fn fonts(write: &IDWriteFactory) -> Result<IDWriteFontCollection> {
                 .unwrap_or_else(|| Path::new(env!("CARGO_MANIFEST_DIR")).join("assets/fonts"));
             for name in ["Medium", "SemiBold", "Bold"] {
                 let path = root.join(format!("PlusJakartaSans-{name}.ttf"));
-                let file = write.CreateFontFileReference(
-                    &HSTRING::from(path.to_string_lossy().as_ref()),
-                    None,
-                )?;
-                builder.AddFontFile(&file)?;
-            }
-            for name in ["Regular", "SemiBold", "Bold", "ExtraLight"] {
-                let path = root.join(format!("Poppins-{name}.ttf"));
                 let file = write.CreateFontFileReference(
                     &HSTRING::from(path.to_string_lossy().as_ref()),
                     None,
@@ -93,7 +88,6 @@ pub struct Canvas {
     design_measurements: RefCell<std::collections::VecDeque<(String, u16, u16, u16, u8, f32, f32)>>,
     design_assets: RefCell<HashMap<&'static str, ID2D1Bitmap>>,
     lyric_glow_brushes: RefCell<Option<([u32; 3], [ID2D1RadialGradientBrush; 3])>>,
-    eye_glass: OnceCell<ID2D1LinearGradientBrush>,
     #[cfg(test)]
     mascot_art: RefCell<Option<mascot_render::Art>>,
     bitmap: Option<IWICBitmap>,
@@ -101,10 +95,11 @@ pub struct Canvas {
     width: u32,
     height: u32,
     presented: Cell<bool>,
-    cover_cache: RefCell<Option<(String, ID2D1Bitmap)>>,
+    cover_cache: RefCell<Option<(String, ID2D1BitmapBrush, f32, f32)>>,
     preview_cache: RefCell<Option<(String, ID2D1Bitmap)>>,
     file_icons: RefCell<std::collections::VecDeque<(String, ID2D1Bitmap)>>,
     solid_brush: ID2D1SolidColorBrush,
+    tabular: Option<IDWriteTypography>,
     stroke: ID2D1StrokeStyle,
     glass_motion: Cell<bool>,
     icon_scale: Cell<f32>,
@@ -137,10 +132,17 @@ impl Canvas {
             self.height = self.dpi.dip(height as i32) as u32;
             self.presented.set(false);
             if self.height == crate::layout::COMPACT_BUFFER_HEIGHT {
-                self.design_assets.borrow_mut().clear();
+                // Keep text formats and static UI assets warm to avoid hover-frame hitches;
+                // only drop large expanded-only caches.
                 self.karaoke_layout.borrow_mut().clear();
                 self.design_measurements.borrow_mut().clear();
                 self.lyric_glow_brushes.borrow_mut().take();
+                self.preview_cache.borrow_mut().take();
+                self.file_icons.borrow_mut().clear();
+                let now = std::time::Instant::now();
+                self.glass_states
+                    .borrow_mut()
+                    .retain(|_, value| value.active(now));
             }
         }
         Ok(())
@@ -186,7 +188,7 @@ impl Canvas {
     pub unsafe fn image(width: u32, height: u32) -> Result<Self> {
         unsafe { Self::image_at_dpi(width, height, crate::dpi::Scale::STANDARD) }
     }
-    unsafe fn image_at_dpi(width: u32, height: u32, dpi: crate::dpi::Scale) -> Result<Self> {
+    pub unsafe fn image_at_dpi(width: u32, height: u32, dpi: crate::dpi::Scale) -> Result<Self> {
         unsafe {
             let _ = CoInitializeEx(None, COINIT_APARTMENTTHREADED);
             let wic: IWICImagingFactory =
@@ -232,6 +234,12 @@ impl Canvas {
             target.Clear(Some(&color(0x090a0c)));
             target.EndDraw(None, None)?;
             let solid_brush = target.CreateSolidColorBrush(&color(0xffffff), None)?;
+            let tabular = write.CreateTypography().ok().inspect(|t| {
+                let _ = t.AddFontFeature(DWRITE_FONT_FEATURE {
+                    nameTag: DWRITE_FONT_FEATURE_TAG_TABULAR_FIGURES,
+                    parameter: 1,
+                });
+            });
             Ok(Self {
                 target,
                 write,
@@ -242,7 +250,6 @@ impl Canvas {
                 design_measurements: RefCell::new(std::collections::VecDeque::new()),
                 design_assets: RefCell::new(HashMap::new()),
                 lyric_glow_brushes: RefCell::new(None),
-                eye_glass: OnceCell::new(),
                 #[cfg(test)]
                 mascot_art: RefCell::new(None),
                 presented: Cell::new(false),
@@ -257,6 +264,7 @@ impl Canvas {
                 preview_cache: RefCell::new(None),
                 file_icons: RefCell::new(std::collections::VecDeque::new()),
                 solid_brush,
+                tabular,
                 stroke: factory()?.CreateStrokeStyle(
                     &D2D1_STROKE_STYLE_PROPERTIES {
                         startCap: D2D1_CAP_STYLE_ROUND,
@@ -284,7 +292,7 @@ impl Canvas {
         self.file_icons.borrow_mut().clear();
     }
     #[expect(dead_code, reason = "Legacy selected rect")]
-    pub unsafe fn selected_rect(&self, x: f32, y: f32, w: f32, h: f32) {
+    pub fn selected_rect(&self, x: f32, y: f32, w: f32, h: f32) {
         unsafe {
             if let Ok(stops) = self.target.CreateGradientStopCollection(
                 &[
@@ -319,11 +327,12 @@ impl Canvas {
             }
         }
     }
+    #[cfg(test)]
     #[expect(
         clippy::too_many_arguments,
         reason = "Liquid glass rendering requires positioning, dimensions, radius, semantic accents, and interaction states"
     )]
-    pub unsafe fn liquid_glass(
+    pub fn liquid_glass(
         &self,
         x: f32,
         y: f32,
@@ -362,6 +371,17 @@ impl Canvas {
                 );
             }
 
+            let mut transform = Matrix3x2::default();
+            self.target.GetTransform(&mut transform);
+            let pointer = self.interaction_pointer.get();
+            let local_x = (pointer.0 - transform.M31) / transform.M11.max(0.001);
+            let local_y = pointer.1 - transform.M32;
+            let follow = if local_x >= x && local_x <= x + w && local_y >= y && local_y <= y + h {
+                (local_x - x - w * 0.5) * light * 0.4
+            } else {
+                0.
+            };
+
             let top_sheen = (((21. + light * 11. + selection * 5.) as u32) << 24) | 0xffffff;
 
             if let Ok(stops) = self.target.CreateGradientStopCollection(
@@ -383,8 +403,14 @@ impl Canvas {
                 D2D1_EXTEND_MODE_CLAMP,
             ) && let Ok(brush) = self.target.CreateLinearGradientBrush(
                 &D2D1_LINEAR_GRADIENT_BRUSH_PROPERTIES {
-                    startPoint: Vector2 { X: x, Y: y },
-                    endPoint: Vector2 { X: x, Y: y + h },
+                    startPoint: Vector2 {
+                        X: x + follow,
+                        Y: y,
+                    },
+                    endPoint: Vector2 {
+                        X: x + w * 0.25 + follow,
+                        Y: y + h,
+                    },
                 },
                 None,
                 &stops,
@@ -399,8 +425,15 @@ impl Canvas {
                 );
             }
 
+            let rim_color = if selection > 0.05
+                && let Some(accent_val) = accent
+            {
+                crate::motion::mix(0xffffff, accent_val, selection * 0.5)
+            } else {
+                0xffffff
+            };
             let rim = |base: f32, hover_lift: f32, selected_lift: f32| {
-                (((base + hover_lift * light + selected_lift * selection) as u32) << 24) | 0xffffff
+                (((base + hover_lift * light + selected_lift * selection) as u32) << 24) | rim_color
             };
             let (rim_top, rim_mid, rim_bot) =
                 (rim(48., 12., 4.), rim(16., 4., 2.), rim(6., 1., 1.));
@@ -425,11 +458,11 @@ impl Canvas {
             ) && let Ok(rim_brush) = self.target.CreateLinearGradientBrush(
                 &D2D1_LINEAR_GRADIENT_BRUSH_PROPERTIES {
                     startPoint: Vector2 {
-                        X: x + w * 0.15,
+                        X: x + w * 0.15 + follow * 0.5,
                         Y: y,
                     },
                     endPoint: Vector2 {
-                        X: x + w * 0.85,
+                        X: x + w * 0.85 + follow * 0.5,
                         Y: y + h,
                     },
                 },
@@ -517,7 +550,7 @@ impl Canvas {
         clippy::too_many_arguments,
         reason = "Material bounds and interaction state"
     )]
-    pub unsafe fn control_glass(
+    pub fn control_glass(
         &self,
         x: f32,
         y: f32,
@@ -528,58 +561,51 @@ impl Canvas {
         hover: bool,
         active: bool,
     ) -> f32 {
-        unsafe {
-            let bounds = (x, y, w, h);
-            let light = self.hover_amount(bounds, hover);
-            let press = self.animate_value(
-                bounds,
-                1,
-                f32::from(hover && self.interaction_pressed.get()),
-                crate::motion::PRESS,
+        let bounds = (x, y, w, h);
+        let light = self.hover_amount(bounds, hover);
+        let press = self.animate_value(
+            bounds,
+            1,
+            f32::from(hover && self.interaction_pressed.get()),
+            crate::motion::PRESS,
+        );
+        let selection = self.animate_value(bounds, 2, f32::from(active), crate::motion::STATE);
+        let offset = if self.glass_motion.get() {
+            -light + press * 2.
+        } else {
+            0.
+        };
+        let y = y + offset;
+        let tint = material_fill(accent);
+        let base = {
+            [16_u32, 8, 0]
+                .into_iter()
+                .map(|shift| {
+                    let lift = light * 13. + selection * 6. - press * 5.;
+                    ((((tint >> shift) & 255) as f32 + lift).min(255.) as u32) << shift
+                })
+                .sum()
+        };
+        self.rect(x, y, w, h, radius, base);
+        self.glass_edge(x, y, w, h, radius, light);
+        if selection > 0.001 {
+            // Keep the surface dark; a small opaque marker carries the page colour.
+            let marker_w = (w * 0.24).clamp(8., 18.) * selection;
+            self.rect(
+                x + (w - marker_w) / 2.,
+                y + h - 4.,
+                marker_w,
+                2.,
+                1.,
+                material_accent(accent),
             );
-            let selection = self.animate_value(bounds, 2, f32::from(active), crate::motion::STATE);
-            let offset = if self.glass_motion.get() {
-                -light + press * 2.
-            } else {
-                0.
-            };
-            let y = y + offset;
-            let tint = material_fill(accent);
-            let base = {
-                [16_u32, 8, 0]
-                    .into_iter()
-                    .map(|shift| {
-                        let lift = light * 13. + selection * 6. - press * 5.;
-                        ((((tint >> shift) & 255) as f32 + lift).min(255.) as u32) << shift
-                    })
-                    .sum()
-            };
-            self.rect(x, y, w, h, radius, base);
-            self.glass_edge(x, y, w, h, radius, light);
-            if selection > 0.001 {
-                // Keep the surface dark; a small opaque marker carries the page colour.
-                let marker_w = (w * 0.24).clamp(8., 18.) * selection;
-                self.rect(
-                    x + (w - marker_w) / 2.,
-                    y + h - 4.,
-                    marker_w,
-                    2.,
-                    1.,
-                    material_accent(accent),
-                );
-            }
-            offset
         }
+        offset
     }
-    pub unsafe fn glass_button(
-        &self,
-        bounds: (f32, f32, f32, f32),
-        radius: f32,
-        hovered: bool,
-    ) -> f32 {
-        unsafe { self.glass_content(bounds, radius, hovered, None, |_| {}) }
+    pub fn glass_button(&self, bounds: (f32, f32, f32, f32), radius: f32, hovered: bool) -> f32 {
+        self.glass_content(bounds, radius, hovered, None, |_| {})
     }
-    pub unsafe fn glass_content(
+    pub fn glass_content(
         &self,
         bounds: (f32, f32, f32, f32),
         radius: f32,
@@ -632,13 +658,8 @@ impl Canvas {
             dy
         }
     }
-    pub unsafe fn glass_panel(
-        &self,
-        bounds: (f32, f32, f32, f32),
-        radius: f32,
-        fill: u32,
-        hover: f32,
-    ) {
+    #[cfg(test)]
+    pub fn glass_panel(&self, bounds: (f32, f32, f32, f32), radius: f32, fill: u32, hover: f32) {
         unsafe {
             self.rect(bounds.0, bounds.1, bounds.2, bounds.3, radius, fill);
             self.glass_finish(bounds, radius, hover);
@@ -703,7 +724,7 @@ impl Canvas {
             self.glass_edge(x, y, w, h, radius, hover);
         }
     }
-    pub unsafe fn glass_edge(&self, x: f32, y: f32, w: f32, h: f32, radius: f32, hover: f32) {
+    pub fn glass_edge(&self, x: f32, y: f32, w: f32, h: f32, radius: f32, hover: f32) {
         unsafe {
             // One contour, with a stronger upper reflection fading toward the
             // lower edge. Hover changes light, never the corner geometry.
@@ -813,7 +834,7 @@ impl Canvas {
             self.target.PopAxisAlignedClip();
         }
     }
-    pub unsafe fn clip_scroll(&self, x: f32, y: f32, w: f32, h: f32, scroll: f32) {
+    pub fn clip_scroll(&self, x: f32, y: f32, w: f32, h: f32, scroll: f32) {
         unsafe {
             self.target
                 .PushAxisAlignedClip(&rect(x, y, w, h), D2D1_ANTIALIAS_MODE_ALIASED);
@@ -825,7 +846,7 @@ impl Canvas {
             });
         }
     }
-    pub unsafe fn end_clip(&self) {
+    pub fn end_clip(&self) {
         unsafe {
             self.target.SetTransform(&Matrix3x2 {
                 M11: 1.,
@@ -835,17 +856,23 @@ impl Canvas {
             self.target.PopAxisAlignedClip();
         }
     }
-    pub unsafe fn begin_palette(&self, colors: [u32; 3]) {
+    pub fn begin_palette(&self, colors: [u32; 3]) {
         unsafe {
             self.target.BeginDraw();
             self.target.Clear(Some(&color(0x17191c)));
             self.fill_palette(colors, self.height);
         }
     }
-    pub unsafe fn begin_shell_palette(
+    #[cfg(test)]
+    pub fn begin_shell_palette(&self, colors: [u32; 3], outline: ShellOutline) -> Result<()> {
+        self.begin_shell_surface(colors, outline, 0., 1.)
+    }
+    pub fn begin_shell_surface(
         &self,
         colors: [u32; 3],
         outline: ShellOutline,
+        glass: f32,
+        glass_alpha: f32,
     ) -> Result<()> {
         unsafe {
             let mut cache = self.shell_mask.borrow_mut();
@@ -876,6 +903,9 @@ impl Canvas {
                 sink.Close()?;
                 *cache = Some((outline, geometry.cast()?));
             }
+            let Some((_, mask)) = cache.as_ref() else {
+                return Err(windows::Win32::Foundation::E_UNEXPECTED.into());
+            };
             let mut parameters = D2D1_LAYER_PARAMETERS {
                 contentBounds: rect(
                     outline.offset - 1.,
@@ -883,7 +913,7 @@ impl Canvas {
                     outline.width + 2.,
                     outline.height + 1.,
                 ),
-                geometricMask: std::mem::ManuallyDrop::new(Some(cache.as_ref().unwrap().1.clone())),
+                geometricMask: std::mem::ManuallyDrop::new(Some(mask.clone())),
                 maskAntialiasMode: D2D1_ANTIALIAS_MODE_PER_PRIMITIVE,
                 maskTransform: Matrix3x2 {
                     M11: 1.,
@@ -898,13 +928,277 @@ impl Canvas {
             self.target.PushLayer(&parameters, None);
             std::mem::ManuallyDrop::drop(&mut parameters.geometricMask);
             self.shell_layer.set(true);
-            let gradient_height = if self.height == crate::layout::COMPACT_BUFFER_HEIGHT {
-                crate::host_height() as u32
+            let glass = glass.clamp(0., 1.);
+            if glass <= 0.001 {
+                let gradient_height = if self.height == crate::layout::COMPACT_BUFFER_HEIGHT {
+                    crate::host_height() as u32
+                } else {
+                    self.height
+                };
+                self.fill_palette(colors, gradient_height);
             } else {
-                self.height
-            };
-            self.fill_palette(colors, gradient_height);
+                self.fill_compact_glass_body(
+                    (outline.offset, 0., outline.width, outline.height),
+                    None,
+                    colors,
+                    glass,
+                    glass_alpha,
+                );
+            }
             Ok(())
+        }
+    }
+    unsafe fn fill_compact_glass_body(
+        &self,
+        bounds: (f32, f32, f32, f32),
+        radius: Option<f32>,
+        solid_colors: [u32; 3],
+        glass: f32,
+        glass_alpha: f32,
+    ) {
+        unsafe {
+            let (x, y, w, h) = bounds;
+            let glass = glass.clamp(0., 1.);
+            let clamped = glass_alpha.clamp(0.2, 1.);
+            let alpha = (clamped + (1. - clamped) * (1. - glass)).clamp(0., 1.);
+            let tint = |rgb: u32, a: f32| {
+                let mut c = color(rgb);
+                c.a = a.clamp(0., 1.);
+                c
+            };
+            let top = crate::motion::mix(solid_colors[0], 0x242832, glass);
+            let mid = crate::motion::mix(solid_colors[1], 0x1d2028, glass);
+            let bot = crate::motion::mix(solid_colors[2], 0x181a21, glass);
+            if let Ok(stops) = self.target.CreateGradientStopCollection(
+                &[
+                    D2D1_GRADIENT_STOP {
+                        position: 0.,
+                        color: tint(top, alpha),
+                    },
+                    D2D1_GRADIENT_STOP {
+                        position: 0.52,
+                        color: tint(mid, alpha),
+                    },
+                    D2D1_GRADIENT_STOP {
+                        position: 1.,
+                        color: tint(bot, (alpha + 0.04 * glass).min(1.)),
+                    },
+                ],
+                D2D1_GAMMA_2_2,
+                D2D1_EXTEND_MODE_CLAMP,
+            ) && let Ok(brush) = self.target.CreateLinearGradientBrush(
+                &D2D1_LINEAR_GRADIENT_BRUSH_PROPERTIES {
+                    startPoint: Vector2 { X: x, Y: y },
+                    endPoint: Vector2 { X: x, Y: y + h },
+                },
+                None,
+                &stops,
+            ) {
+                if let Some(r) = radius {
+                    self.target.FillRoundedRectangle(
+                        &D2D1_ROUNDED_RECT {
+                            rect: rect(x, y, w, h),
+                            radiusX: r,
+                            radiusY: r,
+                        },
+                        &brush,
+                    );
+                } else {
+                    self.target.FillRectangle(&rect(x, y, w, h), &brush);
+                }
+            }
+            if let Ok(stops) = self.target.CreateGradientStopCollection(
+                &[
+                    D2D1_GRADIENT_STOP {
+                        position: 0.,
+                        color: tint(0xffffff, 0.13 * glass),
+                    },
+                    D2D1_GRADIENT_STOP {
+                        position: 0.35,
+                        color: tint(0xffffff, 0.02 * glass),
+                    },
+                    D2D1_GRADIENT_STOP {
+                        position: 0.72,
+                        color: tint(0xffffff, 0.),
+                    },
+                    D2D1_GRADIENT_STOP {
+                        position: 1.,
+                        color: tint(0xffffff, 0.02 * glass),
+                    },
+                ],
+                D2D1_GAMMA_2_2,
+                D2D1_EXTEND_MODE_CLAMP,
+            ) && let Ok(brush) = self.target.CreateLinearGradientBrush(
+                &D2D1_LINEAR_GRADIENT_BRUSH_PROPERTIES {
+                    startPoint: Vector2 { X: x, Y: y },
+                    endPoint: Vector2 {
+                        X: x + w * 0.45,
+                        Y: y + h * 0.85,
+                    },
+                },
+                None,
+                &stops,
+            ) {
+                if let Some(r) = radius {
+                    self.target.FillRoundedRectangle(
+                        &D2D1_ROUNDED_RECT {
+                            rect: rect(x, y, w, h),
+                            radiusX: r,
+                            radiusY: r,
+                        },
+                        &brush,
+                    );
+                } else {
+                    self.target.FillRectangle(&rect(x, y, w, h), &brush);
+                }
+            }
+        }
+    }
+    unsafe fn draw_liquid_rim_strokes(
+        &self,
+        bounds: (f32, f32, f32, f32),
+        glass: f32,
+        top_scale: f32,
+        halo_width: f32,
+        rim_width: f32,
+        mut draw: impl FnMut(&ID2D1Brush, f32),
+    ) {
+        unsafe {
+            let (x, y, w, h) = bounds;
+            let glass = glass.clamp(0., 1.);
+            if glass <= 0.001 {
+                return;
+            }
+            if let Ok(ambient) = self.brush((((10. * glass).round() as u32) << 24) | 0xffffff) {
+                draw(&ambient, rim_width);
+            }
+            let rim = |a: f32| D2D1_COLOR_F {
+                r: 1.,
+                g: 1.,
+                b: 1.,
+                a: (a * glass).clamp(0., 1.),
+            };
+            let poles = [
+                (
+                    Vector2 {
+                        X: x + w * 0.16,
+                        Y: y + h * 0.04,
+                    },
+                    (w * 0.44).max(h * 1.15),
+                    (h * 0.62).max(16.),
+                    0.42 * top_scale,
+                    0.16 * top_scale,
+                    0.03 * top_scale,
+                ),
+                (
+                    Vector2 {
+                        X: x + w * 0.84,
+                        Y: y + h * 0.96,
+                    },
+                    (w * 0.40).max(h * 1.05),
+                    (h * 0.58).max(15.),
+                    0.26,
+                    0.09,
+                    0.015,
+                ),
+            ];
+            for (center, radius_x, radius_y, a0, a1, a2) in poles {
+                if let Ok(stops) = self.target.CreateGradientStopCollection(
+                    &[
+                        D2D1_GRADIENT_STOP {
+                            position: 0.,
+                            color: rim(a0),
+                        },
+                        D2D1_GRADIENT_STOP {
+                            position: 0.45,
+                            color: rim(a1),
+                        },
+                        D2D1_GRADIENT_STOP {
+                            position: 0.80,
+                            color: rim(a2),
+                        },
+                        D2D1_GRADIENT_STOP {
+                            position: 1.,
+                            color: rim(0.),
+                        },
+                    ],
+                    D2D1_GAMMA_2_2,
+                    D2D1_EXTEND_MODE_CLAMP,
+                ) && let Ok(radial) = self.target.CreateRadialGradientBrush(
+                    &D2D1_RADIAL_GRADIENT_BRUSH_PROPERTIES {
+                        center,
+                        gradientOriginOffset: Vector2 { X: 0., Y: 0. },
+                        radiusX: radius_x,
+                        radiusY: radius_y,
+                    },
+                    None,
+                    &stops,
+                ) {
+                    radial.SetOpacity(0.24);
+                    draw(&radial, halo_width);
+                    radial.SetOpacity(1.0);
+                    draw(&radial, rim_width);
+                }
+            }
+        }
+    }
+    pub fn draw_shell_glass_rim(&self, outline: ShellOutline, glass: f32) {
+        let glass = glass.clamp(0., 1.);
+        if glass <= 0.001 || !self.shell_layer.get() {
+            return;
+        }
+        unsafe {
+            let cache = self.shell_mask.borrow();
+            let Some((_, geometry)) = cache.as_ref().filter(|(key, _)| *key == outline) else {
+                return;
+            };
+            let top_scale = 0.25 + 0.75 * outline.floating.clamp(0., 1.);
+            // Clipped inside shell_mask, centered strokes of 4.4px and 2.0px yield ~2.2px halo and 1px rim.
+            self.draw_liquid_rim_strokes(
+                (outline.offset, 0., outline.width, outline.height),
+                glass,
+                top_scale,
+                4.4,
+                2.0,
+                |brush, width| {
+                    self.target.DrawGeometry(geometry, brush, width, None);
+                },
+            );
+        }
+    }
+    pub fn compact_glass_capsule(
+        &self,
+        bounds: (f32, f32, f32, f32),
+        radius: f32,
+        glass: f32,
+        glass_alpha: f32,
+    ) {
+        let (x, y, w, h) = bounds;
+        let glass = glass.clamp(0., 1.);
+        if glass <= 0.001 {
+            self.rect(x, y, w, h, radius, 0x000000);
+            return;
+        }
+        unsafe {
+            self.fill_compact_glass_body(bounds, Some(radius), [0x000000; 3], glass, glass_alpha);
+            self.draw_liquid_rim_strokes(bounds, glass, 1.0, 2.2, 1.0, |brush, width| {
+                let inset = width * 0.5;
+                self.target.DrawRoundedRectangle(
+                    &D2D1_ROUNDED_RECT {
+                        rect: rect(
+                            x + inset,
+                            y + inset,
+                            (w - inset * 2.).max(1.),
+                            (h - inset * 2.).max(1.),
+                        ),
+                        radiusX: (radius - inset).max(1.),
+                        radiusY: (radius - inset).max(1.),
+                    },
+                    brush,
+                    width,
+                    None,
+                );
+            });
         }
     }
     unsafe fn fill_palette(&self, colors: [u32; 3], gradient_height: u32) {
@@ -943,7 +1237,7 @@ impl Canvas {
             }
         }
     }
-    pub unsafe fn ambient_glow(&self, width: f32, height: f32, offset: f32, c1: u32, c2: u32) {
+    pub fn ambient_glow(&self, width: f32, height: f32, offset: f32, c1: u32, c2: u32) {
         unsafe {
             if let Ok(stops) = self.target.CreateGradientStopCollection(
                 &[
@@ -1005,12 +1299,10 @@ impl Canvas {
             }
         }
     }
-    pub unsafe fn design_glow(&self, height: f32, tone: u32) {
-        unsafe {
-            self.design_glow_at((0., 0., 591., height), tone);
-        }
+    pub fn design_glow_at(&self, bounds: (f32, f32, f32, f32), tone: u32) {
+        self.design_glow_scaled(bounds, tone, 1.);
     }
-    pub unsafe fn design_glow_at(&self, bounds: (f32, f32, f32, f32), tone: u32) {
+    pub fn design_glow_scaled(&self, bounds: (f32, f32, f32, f32), tone: u32, strength: f32) {
         unsafe {
             let (x, y, width, height) = bounds;
             let mut rgb = color(tone);
@@ -1023,7 +1315,9 @@ impl Canvas {
             rgb.g = (rgb.g * gain).min(1.);
             rgb.b = (rgb.b * gain).min(1.);
             let luminance = rgb.r * 0.2126 + rgb.g * 0.7152 + rgb.b * 0.0722;
-            rgb.a = if height < 150. { 0.76 } else { 0.65 } * (0.48 / luminance.max(0.001)).min(1.);
+            rgb.a = if height < 150. { 0.76 } else { 0.65 }
+                * (0.48 / luminance.max(0.001)).min(1.)
+                * strength.clamp(0., 1.);
             let mut middle = rgb;
             middle.a *= 0.4;
             let clear = D2D1_COLOR_F { a: 0., ..rgb };
@@ -1072,7 +1366,7 @@ impl Canvas {
             }
         }
     }
-    pub unsafe fn lyric_glow(
+    pub fn lyric_glow(
         &self,
         bounds: (f32, f32, f32, f32),
         palette: [u32; 3],
@@ -1136,8 +1430,11 @@ impl Canvas {
                 *cache = Some((palette, brushes));
             }
             let (x, y, width, height) = bounds;
+            let Some((_, brushes)) = cache.as_ref() else {
+                return;
+            };
             let blobs = crate::motion::glow_blobs(seconds, seed);
-            for (brush, blob) in cache.as_ref().unwrap().1.iter().zip(blobs) {
+            for (brush, blob) in brushes.iter().zip(blobs) {
                 let center = Vector2 {
                     X: x + width * blob.x,
                     Y: y + height * blob.y,
@@ -1161,10 +1458,10 @@ impl Canvas {
             }
         }
     }
-    pub unsafe fn cover(&self, key: &str, bytes: &[u8], x: f32, y: f32, size: f32) -> Result<()> {
-        unsafe { self.cover_rect(key, bytes, (x, y, size, size), 10.) }
+    pub fn cover(&self, key: &str, bytes: &[u8], x: f32, y: f32, size: f32) -> Result<()> {
+        self.cover_rect(key, bytes, (x, y, size, size), 10.)
     }
-    pub unsafe fn cover_rect(
+    pub fn cover_rect(
         &self,
         key: &str,
         bytes: &[u8],
@@ -1174,42 +1471,38 @@ impl Canvas {
         unsafe {
             let (x, y, w, h) = b;
             let mut cache = self.cover_cache.borrow_mut();
-            if cache.as_ref().is_none_or(|(old, _)| old != key) {
+            if cache.as_ref().is_none_or(|(old, _, _, _)| old != key) {
                 let _ = CoInitializeEx(None, COINIT_APARTMENTTHREADED);
                 let source = crate::artwork::source(bytes, 160)?;
                 let bitmap = self.target.CreateBitmapFromWicBitmap(&source, None)?;
-                *cache = Some((key.into(), bitmap));
+                let size = bitmap.GetSize();
+                let brush = self.target.CreateBitmapBrush(
+                    Some(&bitmap),
+                    Some(&D2D1_BITMAP_BRUSH_PROPERTIES {
+                        extendModeX: D2D1_EXTEND_MODE_CLAMP,
+                        extendModeY: D2D1_EXTEND_MODE_CLAMP,
+                        interpolationMode: D2D1_BITMAP_INTERPOLATION_MODE_LINEAR,
+                    }),
+                    None,
+                )?;
+                *cache = Some((key.into(), brush, size.width.max(1.), size.height.max(1.)));
             }
-            if let Some((_, bitmap)) = &*cache {
-                let mask: ID2D1Geometry = factory()?
-                    .CreateRoundedRectangleGeometry(&D2D1_ROUNDED_RECT {
+            if let Some((_, brush, bw, bh)) = &*cache {
+                brush.SetTransform(&Matrix3x2 {
+                    M11: w / *bw,
+                    M22: h / *bh,
+                    M31: x,
+                    M32: y,
+                    ..Default::default()
+                });
+                self.target.FillRoundedRectangle(
+                    &D2D1_ROUNDED_RECT {
                         rect: rect(x, y, w, h),
                         radiusX: radius,
                         radiusY: radius,
-                    })?
-                    .cast()?;
-                let mut parameters = D2D1_LAYER_PARAMETERS {
-                    contentBounds: rect(x, y, w, h),
-                    geometricMask: std::mem::ManuallyDrop::new(Some(mask)),
-                    maskAntialiasMode: D2D1_ANTIALIAS_MODE_PER_PRIMITIVE,
-                    maskTransform: Matrix3x2 {
-                        M11: 1.,
-                        M22: 1.,
-                        ..Default::default()
                     },
-                    opacity: 1.,
-                    ..Default::default()
-                };
-                self.target.PushLayer(&parameters, None);
-                self.target.DrawBitmap(
-                    bitmap,
-                    Some(&rect(x, y, w, h)),
-                    1.,
-                    D2D1_BITMAP_INTERPOLATION_MODE_LINEAR,
-                    None,
+                    brush,
                 );
-                self.target.PopLayer();
-                std::mem::ManuallyDrop::drop(&mut parameters.geometricMask);
             }
             Ok(())
         }
@@ -1234,7 +1527,7 @@ impl Canvas {
             )
         }
     }
-    pub unsafe fn attachment_thumbnail(
+    pub fn attachment_thumbnail(
         &self,
         key: &str,
         bytes: &[u8],
@@ -1262,7 +1555,7 @@ impl Canvas {
             Ok(())
         }
     }
-    pub unsafe fn file_icon(
+    pub fn file_icon(
         &self,
         path: &str,
         image: &crate::artwork::PreviewImage,
@@ -1270,16 +1563,18 @@ impl Canvas {
     ) -> Result<()> {
         unsafe {
             let mut cache = self.file_icons.borrow_mut();
-            let bitmap = if let Some((_, bitmap)) = cache.iter().find(|(key, _)| key == path) {
-                bitmap
-            } else {
-                let bitmap = self.preview_bitmap(image)?;
-                if cache.len() >= 12 {
-                    cache.pop_front();
+            let index = match cache.iter().position(|(key, _)| key == path) {
+                Some(index) => index,
+                None => {
+                    let bitmap = self.preview_bitmap(image)?;
+                    if cache.len() >= 12 {
+                        cache.pop_front();
+                    }
+                    cache.push_back((path.into(), bitmap));
+                    cache.len() - 1
                 }
-                cache.push_back((path.into(), bitmap));
-                &cache.back().unwrap().1
             };
+            let bitmap = &cache[index].1;
             self.target.DrawBitmap(
                 bitmap,
                 Some(&rect(x, y, size, size)),
@@ -1291,7 +1586,7 @@ impl Canvas {
         }
     }
     #[allow(clippy::too_many_arguments)]
-    pub unsafe fn image_preview(
+    pub fn image_preview(
         &self,
         key: &str,
         image: &crate::artwork::PreviewImage,
@@ -1343,15 +1638,7 @@ impl Canvas {
             Ok(())
         }
     }
-    pub unsafe fn wave(
-        &self,
-        x: f32,
-        y: f32,
-        width: f32,
-        fraction: f32,
-        seconds: f64,
-        moving: bool,
-    ) {
+    pub fn wave(&self, x: f32, y: f32, width: f32, fraction: f32, seconds: f64, moving: bool) {
         unsafe {
             let inset = 7.;
             let length = (width - inset * 2.).max(0.);
@@ -1407,20 +1694,10 @@ impl Canvas {
             self.rect(x + inset + end - 6., base - 3.5, 12., 12., 6., 0xe7edf2);
         }
     }
-    pub unsafe fn mini_wave(
-        &self,
-        x: f32,
-        y: f32,
-        width: f32,
-        fraction: f32,
-        seconds: f64,
-        moving: bool,
-    ) {
-        unsafe {
-            self.mini_wave_tinted((x, y, width, 4.2), fraction, seconds, moving, None, 2.5);
-        }
+    pub fn mini_wave(&self, x: f32, y: f32, width: f32, fraction: f32, seconds: f64, moving: bool) {
+        self.mini_wave_tinted((x, y, width, 4.2), fraction, seconds, moving, None, 2.5);
     }
-    pub unsafe fn mini_wave_tinted(
+    pub fn mini_wave_tinted(
         &self,
         bounds: (f32, f32, f32, f32),
         fraction: f32,
@@ -1621,7 +1898,7 @@ impl Canvas {
         }
     }
     #[allow(clippy::too_many_arguments)]
-    pub unsafe fn water_bottle(
+    pub fn water_bottle(
         &self,
         x: f32,
         y: f32,
@@ -1650,7 +1927,6 @@ impl Canvas {
             let neck_x = x + (width - neck_w) * 0.5;
             let neck_y = y + cap_h;
 
-            // 1. Cap & knurled grooves
             self.rect(cap_x, cap_y, cap_w, cap_h, 3.0, 0x222e38);
             self.outline(cap_x, cap_y, cap_w, cap_h, 3.0, 0x3d4f5e);
             self.rect(cap_x + 3., cap_y + 1., cap_w - 6., 1.0, 0.5, 0x48ffffff);
@@ -1679,12 +1955,10 @@ impl Canvas {
                 0x364654,
             );
 
-            // 2. Neck
             self.rect(neck_x, neck_y, neck_w, neck_h, 2.0, 0x0c1822);
             self.outline(neck_x, neck_y, neck_w, neck_h, 2.0, 0x1f3647);
             self.rect(neck_x + 2., neck_y + 1., 1.5, neck_h - 2., 0.75, 0x20ffffff);
 
-            // 3. Flask Body dark tinted glass (curved shoulders + flat stable base)
             let mut opt_body_path = None;
             if let Ok(bp) = factory().and_then(|f| f.CreatePathGeometry())
                 && let Ok(bsink) = bp.Open()
@@ -1696,12 +1970,10 @@ impl Canvas {
                     },
                     D2D1_FIGURE_BEGIN_FILLED,
                 );
-                // Top shoulder
                 bsink.AddLine(Vector2 {
                     X: body_x + body_w - top_r,
                     Y: body_y,
                 });
-                // Top-right corner
                 bsink.AddBezier(&D2D1_BEZIER_SEGMENT {
                     point1: Vector2 {
                         X: body_x + body_w - top_r + k_top,
@@ -1716,12 +1988,10 @@ impl Canvas {
                         Y: body_y + top_r,
                     },
                 });
-                // Right wall
                 bsink.AddLine(Vector2 {
                     X: body_x + body_w,
                     Y: body_y + body_h - bot_r,
                 });
-                // Bottom-right corner (gentle 6px curve to flat base)
                 bsink.AddBezier(&D2D1_BEZIER_SEGMENT {
                     point1: Vector2 {
                         X: body_x + body_w,
@@ -1736,12 +2006,10 @@ impl Canvas {
                         Y: body_y + body_h,
                     },
                 });
-                // Flat stable base (72px wide!)
                 bsink.AddLine(Vector2 {
                     X: body_x + bot_r,
                     Y: body_y + body_h,
                 });
-                // Bottom-left corner (gentle 6px curve from flat base)
                 bsink.AddBezier(&D2D1_BEZIER_SEGMENT {
                     point1: Vector2 {
                         X: body_x + bot_r - k_bot,
@@ -1756,12 +2024,10 @@ impl Canvas {
                         Y: body_y + body_h - bot_r,
                     },
                 });
-                // Left wall
                 bsink.AddLine(Vector2 {
                     X: body_x,
                     Y: body_y + top_r,
                 });
-                // Top-left corner
                 bsink.AddBezier(&D2D1_BEZIER_SEGMENT {
                     point1: Vector2 {
                         X: body_x,
@@ -1785,7 +2051,7 @@ impl Canvas {
                 }
             }
 
-            // 4. Liquid interior (zero intermediate surface allocation, flat stable bottom)
+            // Fill liquid directly without an offscreen surface allocation.
             let inner_inset = 2.5;
             let inner_x = body_x + inner_inset;
             let inner_y = body_y + inner_inset;
@@ -2086,7 +2352,7 @@ impl Canvas {
             result
         }
     }
-    pub unsafe fn rect(&self, x: f32, y: f32, w: f32, h: f32, r: f32, c: u32) {
+    pub fn rect(&self, x: f32, y: f32, w: f32, h: f32, r: f32, c: u32) {
         unsafe {
             if let Ok(b) = self.brush(c) {
                 self.target.FillRoundedRectangle(
@@ -2100,7 +2366,7 @@ impl Canvas {
             }
         }
     }
-    pub unsafe fn outline(&self, x: f32, y: f32, w: f32, h: f32, r: f32, c: u32) {
+    pub fn outline(&self, x: f32, y: f32, w: f32, h: f32, r: f32, c: u32) {
         unsafe {
             if let Ok(b) = self.brush(c) {
                 self.target.DrawRoundedRectangle(
@@ -2116,7 +2382,7 @@ impl Canvas {
             }
         }
     }
-    pub unsafe fn line(&self, a: (f32, f32), b: (f32, f32), weight: f32, c: u32) {
+    pub fn line(&self, a: (f32, f32), b: (f32, f32), weight: f32, c: u32) {
         unsafe {
             if let Ok(brush) = self.brush(c) {
                 self.target.DrawLine(
@@ -2129,7 +2395,7 @@ impl Canvas {
             }
         }
     }
-    pub(super) unsafe fn polyline(&self, points: &[(f32, f32)], weight: f32, c: u32) -> Result<()> {
+    pub(super) fn polyline(&self, points: &[(f32, f32)], weight: f32, c: u32) -> Result<()> {
         if let Some((&(x, y), rest)) = points.split_first()
             && !rest.is_empty()
         {
@@ -2148,7 +2414,7 @@ impl Canvas {
         }
         Ok(())
     }
-    pub unsafe fn ellipse(&self, x: f32, y: f32, w: f32, h: f32, c: u32) {
+    pub fn ellipse(&self, x: f32, y: f32, w: f32, h: f32, c: u32) {
         unsafe {
             if let Ok(brush) = self.brush(c) {
                 self.target.FillEllipse(
@@ -2165,7 +2431,7 @@ impl Canvas {
             }
         }
     }
-    pub unsafe fn calendar_marker(&self, x: f32, y: f32, selected: bool, today: bool, hover: f32) {
+    pub fn calendar_marker(&self, x: f32, y: f32, selected: bool, today: bool, hover: f32) {
         unsafe {
             if !selected && !today && hover < 0.001 {
                 return;
@@ -2241,7 +2507,7 @@ impl Canvas {
             }
         }
     }
-    pub unsafe fn polygon(&self, points: &[(f32, f32)], c: u32) {
+    pub fn polygon(&self, points: &[(f32, f32)], c: u32) {
         unsafe {
             if points.len() < 3 {
                 return;
@@ -2268,100 +2534,222 @@ impl Canvas {
             }
         }
     }
-    pub unsafe fn presence_eyes(&self, b: (f32, f32, f32, f32), pose: crate::mascot::EyePose) {
+    pub fn presence_eyes(&self, b: (f32, f32, f32, f32), pose: crate::mascot::EyePose) {
         unsafe {
-            let slit = EYE_SLIT.with(|cell| -> Result<ID2D1Geometry> {
+            let moon = MOON_SHAPE.with(|cell| -> Result<ID2D1Geometry> {
                 if let Some(geometry) = cell.get() {
                     return Ok(geometry.clone());
                 }
-                // One rounded outer edge and one cut inner edge, mirrored across the pair.
                 let geometry = crate::icons::from_svg(
                     &factory()?,
-                    include_str!("../assets/branding/eye.svg"),
+                    include_str!("../assets/branding/crescent-moon.svg"),
                 )?;
                 let _ = cell.set(geometry.clone());
                 Ok(geometry)
             });
-            let Ok(slit) = slit else { return };
-            if self.eye_glass.get().is_none()
-                && let Ok(stops) = self.target.CreateGradientStopCollection(
-                    &[
-                        (0., 0xf0ffffff),
-                        (0.32, 0xdcd3dce7),
-                        (0.82, 0xc1768293),
-                        (1., 0xd2cad4e0),
-                    ]
-                    .map(|(position, ink)| D2D1_GRADIENT_STOP {
-                        position,
-                        color: color(ink),
-                    }),
-                    D2D1_GAMMA_2_2,
-                    D2D1_EXTEND_MODE_CLAMP,
-                )
-                && let Ok(brush) = self.target.CreateLinearGradientBrush(
-                    &D2D1_LINEAR_GRADIENT_BRUSH_PROPERTIES {
-                        startPoint: Vector2 { X: 6., Y: 0. },
-                        endPoint: Vector2 { X: 8., Y: 8. },
-                    },
-                    None,
-                    &stops,
-                )
-            {
-                let _ = self.eye_glass.set(brush);
-            }
-            let scale = (b.2 / 64.).clamp(0.6, 1.28);
-            let cx = b.0 + b.2 / 2. + pose.look.0.clamp(-1., 1.) * 3.2 * scale;
-            let cy = b.1 + b.3 / 2. + pose.look.1.clamp(-1., 1.) * 2. * scale;
+            let character = CHARACTER_SHAPE.with(|cell| -> Result<ID2D1Geometry> {
+                if let Some(geometry) = cell.get() {
+                    return Ok(geometry.clone());
+                }
+                let geometry = crate::icons::from_svg(
+                    &factory()?,
+                    include_str!("../assets/branding/crescent-character.svg"),
+                )?;
+                let _ = cell.set(geometry.clone());
+                Ok(geometry)
+            });
+            let (Ok(moon), Ok(character)) = (moon, character) else {
+                return;
+            };
+
+            let (x, y, w, h) = b;
+            let scale = (w / 44.).min(h / 40.).clamp(0.65, 1.25);
+            let breathe = if pose.sleep > 0. {
+                (pose.sleep_phase * std::f32::consts::TAU).sin() * 0.45 * scale
+            } else {
+                0.
+            };
+            let look_x = pose.look.0.clamp(-1., 1.) * 1.4 * scale;
+            let look_y = pose.look.1.clamp(-1., 1.) * 0.8 * scale;
+            let ox = x + (w - 40. * scale) * 0.5 + look_x * 0.5;
+            let oy = y + (h - 40. * scale) * 0.5 + look_y * 0.5;
+
+            // Ambient moon glow
+            let glow_alpha = if pose.sleep > 0. { 14 } else { 22 };
+            self.ellipse(
+                ox + 3. * scale,
+                oy + 6. * scale + breathe,
+                30. * scale,
+                30. * scale,
+                (glow_alpha << 24) | 0xfed285,
+            );
+
             let mut previous = Matrix3x2::default();
             self.target.GetTransform(&mut previous);
-            for (index, openness) in pose.open.into_iter().enumerate() {
-                let open = openness.clamp(0., 1.);
-                let x = cx + (if index == 0 { -18.5 } else { 2.5 }) * scale;
-                let height = (1.25 + open * 6.25) * scale;
-                let y = cy - height / 2.;
-                let glow = (open * 11.).round() as u32;
-                if glow > 0 {
-                    self.ellipse(
-                        x - 2. * scale,
-                        y - 2. * scale,
-                        20. * scale,
-                        height + 4. * scale,
-                        (glow << 24) | 0xd7e2ef,
-                    );
-                }
-                let (sx, origin) = if index == 0 {
-                    (scale, x)
-                } else {
-                    (-scale, x + 16. * scale)
-                };
-                let sy = height / 8.;
-                let transform = Matrix3x2 {
-                    M11: sx * previous.M11,
-                    M12: sx * previous.M12,
-                    M21: sy * previous.M21,
-                    M22: sy * previous.M22,
-                    M31: origin * previous.M11 + y * previous.M21 + previous.M31,
-                    M32: origin * previous.M12 + y * previous.M22 + previous.M32,
-                };
-                self.target.SetTransform(&transform);
-                if let Some(brush) = self.eye_glass.get() {
-                    brush.SetOpacity(0.6 + open * 0.4);
-                    self.target.FillGeometry(&slit, brush, None);
-                } else if let Ok(brush) = self.brush(crate::motion::mix(0x727a85, 0xdbe2eb, open)) {
-                    self.target.FillGeometry(&slit, &brush, None);
-                }
-                self.target.SetTransform(&previous);
-                let highlight = ((open - 0.4).max(0.) * 280.).round() as u32;
-                if highlight > 0 {
-                    self.line(
-                        (x + 4. * scale, y + 1.35 * scale),
-                        (x + 11. * scale, y + 1.35 * scale),
-                        0.65 * scale,
-                        (highlight << 24) | 0xffffff,
-                    );
-                }
+            let transform = Matrix3x2::scale(scale, scale)
+                * Matrix3x2::translation(ox, oy + breathe)
+                * previous;
+            self.target.SetTransform(&transform);
+
+            // 1. Draw Crescent Moon with rich golden/amber liquid glass gradient
+            if let Ok(moon_stops) = self.target.CreateGradientStopCollection(
+                &[
+                    D2D1_GRADIENT_STOP {
+                        position: 0.,
+                        color: color(0xfffef2),
+                    },
+                    D2D1_GRADIENT_STOP {
+                        position: 0.35,
+                        color: color(0xfed586),
+                    },
+                    D2D1_GRADIENT_STOP {
+                        position: 0.72,
+                        color: color(0xe5983e),
+                    },
+                    D2D1_GRADIENT_STOP {
+                        position: 1.,
+                        color: color(0xb86c28),
+                    },
+                ],
+                D2D1_GAMMA_2_2,
+                D2D1_EXTEND_MODE_CLAMP,
+            ) && let Ok(moon_brush) = self.target.CreateLinearGradientBrush(
+                &D2D1_LINEAR_GRADIENT_BRUSH_PROPERTIES {
+                    startPoint: Vector2 { X: 6., Y: 4. },
+                    endPoint: Vector2 { X: 21., Y: 36. },
+                },
+                None,
+                &moon_stops,
+            ) {
+                self.target.FillGeometry(&moon, &moon_brush, None);
             }
+
+            // 2. Moon 1px liquid glass rim highlight
+            if let Ok(rim_stops) = self.target.CreateGradientStopCollection(
+                &[
+                    D2D1_GRADIENT_STOP {
+                        position: 0.,
+                        color: color(0xf0ffffff),
+                    },
+                    D2D1_GRADIENT_STOP {
+                        position: 0.45,
+                        color: color(0x55ffffff),
+                    },
+                    D2D1_GRADIENT_STOP {
+                        position: 1.,
+                        color: color(0x18ffffff),
+                    },
+                ],
+                D2D1_GAMMA_2_2,
+                D2D1_EXTEND_MODE_CLAMP,
+            ) && let Ok(rim_brush) = self.target.CreateLinearGradientBrush(
+                &D2D1_LINEAR_GRADIENT_BRUSH_PROPERTIES {
+                    startPoint: Vector2 { X: 4., Y: 6. },
+                    endPoint: Vector2 { X: 21., Y: 36. },
+                },
+                None,
+                &rim_stops,
+            ) {
+                self.target.DrawGeometry(&moon, &rim_brush, 0.9, None);
+            }
+
+            // 3. Draw Seated Character (DreamWorks twilight silhouette)
+            if let Ok(char_stops) = self.target.CreateGradientStopCollection(
+                &[
+                    D2D1_GRADIENT_STOP {
+                        position: 0.,
+                        color: color(0xe8ddf5),
+                    },
+                    D2D1_GRADIENT_STOP {
+                        position: 0.45,
+                        color: color(0x9278a8),
+                    },
+                    D2D1_GRADIENT_STOP {
+                        position: 1.,
+                        color: color(0x3b2c4c),
+                    },
+                ],
+                D2D1_GAMMA_2_2,
+                D2D1_EXTEND_MODE_CLAMP,
+            ) && let Ok(char_brush) = self.target.CreateLinearGradientBrush(
+                &D2D1_LINEAR_GRADIENT_BRUSH_PROPERTIES {
+                    startPoint: Vector2 { X: 13., Y: 13. },
+                    endPoint: Vector2 { X: 18., Y: 34. },
+                },
+                None,
+                &char_stops,
+            ) {
+                self.target.FillGeometry(&character, &char_brush, None);
+            }
+
+            // 4. Little hanging star on a delicate thread from the upper tip of the crescent
+            let sway = if pose.sleep > 0. {
+                (pose.sleep_phase * std::f32::consts::TAU).sin() * 0.8
+            } else {
+                pose.look.0 * 0.5
+            };
+            let star_tip = Vector2 {
+                X: 24. + sway,
+                Y: 11.,
+            };
+            if let Ok(thread_brush) = self.brush(0x88ffd38b) {
+                self.target.DrawLine(
+                    Vector2 { X: 21., Y: 4. },
+                    star_tip,
+                    &thread_brush,
+                    0.5,
+                    None,
+                );
+            }
+            if let Ok(star_brush) = self.brush(0xfffed586) {
+                let sx = star_tip.X;
+                let sy = star_tip.Y;
+                self.target.DrawLine(
+                    Vector2 { X: sx - 1.6, Y: sy },
+                    Vector2 { X: sx + 1.6, Y: sy },
+                    &star_brush,
+                    0.7,
+                    None,
+                );
+                self.target.DrawLine(
+                    Vector2 { X: sx, Y: sy - 1.6 },
+                    Vector2 { X: sx, Y: sy + 1.6 },
+                    &star_brush,
+                    0.7,
+                    None,
+                );
+                self.target.FillEllipse(
+                    &D2D1_ELLIPSE {
+                        point: star_tip,
+                        radiusX: 0.6,
+                        radiusY: 0.6,
+                    },
+                    &star_brush,
+                );
+            }
+
+            self.target.SetTransform(&previous);
+
+            // 5. Character face / eye sparkle
+            let open = pose.open[0].max(pose.open[1]).clamp(0., 1.);
+            if open > 0.18 {
+                let eye_x = ox + (15.2 + look_x) * scale;
+                let eye_y = oy + (17.2 + look_y) * scale + breathe;
+                let eye_alpha = (open * 255.).round() as u32;
+                self.ellipse(
+                    eye_x,
+                    eye_y,
+                    1.2 * scale,
+                    (0.8 + open * 0.5) * scale,
+                    (eye_alpha << 24) | 0xffffff,
+                );
+            }
+
+            // 6. Floating Zzz sleep bubbles when sleeping
             if pose.sleep > 0. {
+                let z_scale = (b.2 / 64.).clamp(0.6, 1.28);
+                let cx = b.0 + b.2 * 0.5 + pose.look.0.clamp(-1., 1.) * 3.2 * z_scale;
+                let cy = b.1 + b.3 * 0.5 + pose.look.1.clamp(-1., 1.) * 2. * z_scale;
                 for offset in [0., 1. / 3., 2. / 3.] {
                     let travel = (pose.sleep_phase + offset).fract();
                     let fade = (travel / 0.16).min((1. - travel) / 0.28).min(1.);
@@ -2369,14 +2757,19 @@ impl Canvas {
                     if alpha == 0 {
                         continue;
                     }
-                    let x = cx + (6. + 17. * travel) * scale;
-                    let y = cy - (7. + 10. * travel) * scale;
-                    let end = (3. + 2.6 * travel) * scale;
-                    let stroke = 1.05 * scale;
+                    let zx = cx + (6. + 17. * travel) * z_scale;
+                    let zy = cy - (7. + 10. * travel) * z_scale;
+                    let end = (3. + 2.6 * travel) * z_scale;
+                    let stroke = 1.05 * z_scale;
                     let opacity = alpha << 24;
-                    self.line((x, y), (x + end, y), stroke, opacity | 0xf6faff);
-                    self.line((x + end, y), (x, y + end), stroke, opacity | 0xc6d0de);
-                    self.line((x, y + end), (x + end, y + end), stroke, opacity | 0x98a6b8);
+                    self.line((zx, zy), (zx + end, zy), stroke, opacity | 0xf6faff);
+                    self.line((zx + end, zy), (zx, zy + end), stroke, opacity | 0xc6d0de);
+                    self.line(
+                        (zx, zy + end),
+                        (zx + end, zy + end),
+                        stroke,
+                        opacity | 0x98a6b8,
+                    );
                 }
             }
         }
@@ -2385,10 +2778,10 @@ impl Canvas {
         clippy::too_many_arguments,
         reason = "Drawing text includes its bounds and typography"
     )]
-    pub unsafe fn text(&self, text: &str, x: f32, y: f32, w: f32, size: f32, bold: bool, c: u32) {
+    pub fn text(&self, text: &str, x: f32, y: f32, w: f32, size: f32, bold: bool, c: u32) {
         unsafe { self.label(text, x, y, w, size, bold, c, 0) }
     }
-    pub unsafe fn design_asset(
+    pub fn design_asset(
         &self,
         name: &'static str,
         bytes: &[u8],
@@ -2446,15 +2839,13 @@ impl Canvas {
             Ok(())
         }
     }
-    pub unsafe fn design_scale(&self, scale: f32) {
-        unsafe {
-            self.design_transform(scale, 0.);
-        }
+    pub fn design_scale(&self, scale: f32) {
+        self.design_transform(scale, 0.);
     }
-    pub unsafe fn design_transform(&self, scale: f32, offset: f32) {
-        unsafe { self.design_transform_y(scale, offset, 0.) }
+    pub fn design_transform(&self, scale: f32, offset: f32) {
+        self.design_transform_y(scale, offset, 0.)
     }
-    pub unsafe fn design_transform_y(&self, scale: f32, offset: f32, y: f32) {
+    pub fn design_transform_y(&self, scale: f32, offset: f32, y: f32) {
         unsafe {
             self.target.SetTransform(&Matrix3x2 {
                 M11: scale,
@@ -2474,7 +2865,7 @@ impl Canvas {
                 return Ok(format.clone());
             }
             let f = self.write.CreateTextFormat(
-                w!("Poppins"),
+                w!("Plus Jakarta Sans"),
                 &self.fonts,
                 DWRITE_FONT_WEIGHT(weight as i32),
                 DWRITE_FONT_STYLE_NORMAL,
@@ -2509,12 +2900,7 @@ impl Canvas {
             Ok(f)
         }
     }
-    pub unsafe fn design_measure(
-        &self,
-        text: &str,
-        width: f32,
-        style: (f32, u16, u8),
-    ) -> (f32, f32) {
+    pub fn design_measure(&self, text: &str, width: f32, style: (f32, u16, u8)) -> (f32, f32) {
         unsafe {
             let wk = (width * 10.).round() as u16;
             let sk = (style.0 * 10.).round() as u16;
@@ -2528,9 +2914,7 @@ impl Canvas {
             let measured = (|| -> Result<(f32, f32)> {
                 let format = self.design_format(style)?;
                 let chars: Vec<u16> = text.encode_utf16().collect();
-                let layout = self
-                    .write
-                    .CreateTextLayout(&chars, &format, width.max(1.), 10000.)?;
+                let layout = self.tabular_layout(&chars, &format, width.max(1.), 10000.)?;
                 let mut metrics = DWRITE_TEXT_METRICS::default();
                 layout.GetMetrics(&mut metrics)?;
                 Ok((
@@ -2557,18 +2941,18 @@ impl Canvas {
             measured
         }
     }
-    pub unsafe fn push_design_clip(&self, b: (f32, f32, f32, f32)) {
+    pub fn push_design_clip(&self, b: (f32, f32, f32, f32)) {
         unsafe {
             self.target
                 .PushAxisAlignedClip(&rect(b.0, b.1, b.2, b.3), D2D1_ANTIALIAS_MODE_PER_PRIMITIVE);
         }
     }
-    pub unsafe fn pop_design_clip(&self) {
+    pub fn pop_design_clip(&self) {
         unsafe {
             self.target.PopAxisAlignedClip();
         }
     }
-    pub unsafe fn push_design_opacity(&self, b: (f32, f32, f32, f32), opacity: f32) {
+    pub fn push_design_opacity(&self, b: (f32, f32, f32, f32), opacity: f32) {
         let parameters = D2D1_LAYER_PARAMETERS {
             contentBounds: rect(b.0, b.1, b.2, b.3),
             maskTransform: Matrix3x2 {
@@ -2581,10 +2965,10 @@ impl Canvas {
         };
         unsafe { self.target.PushLayer(&parameters, None) };
     }
-    pub unsafe fn pop_design_opacity(&self) {
+    pub fn pop_design_opacity(&self) {
         unsafe { self.target.PopLayer() };
     }
-    pub unsafe fn design_karaoke(
+    pub fn design_karaoke(
         &self,
         line: &crate::lyrics::Line,
         timing: (f64, f64),
@@ -2608,8 +2992,8 @@ impl Canvas {
                         && old.width == width_key
                         && old.style == style_key
                         && old.scroll == scroll
-                }) {
-                    let old = cache.remove(index).unwrap();
+                }) && let Some(old) = cache.remove(index)
+                {
                     let layout = old.layout.clone();
                     cache.push_front(old);
                     return Ok(layout);
@@ -2676,7 +3060,8 @@ impl Canvas {
                 Y: b.1,
             };
             self.push_design_clip(b);
-            if let Ok(brush) = self.brush(tint(0x828b98)) {
+            let unsung_ink = if scroll { 0xadb8c6 } else { 0x828b98 };
+            if let Ok(brush) = self.brush(tint(unsung_ink)) {
                 self.target
                     .DrawTextLayout(origin, &layout, &brush, D2D1_DRAW_TEXT_OPTIONS_NONE);
             }
@@ -2727,7 +3112,30 @@ impl Canvas {
             self.pop_design_clip();
         }
     }
-    pub unsafe fn design_text(
+    unsafe fn tabular_layout(
+        &self,
+        text: &[u16],
+        format: &IDWriteTextFormat,
+        w: f32,
+        h: f32,
+    ) -> Result<IDWriteTextLayout> {
+        unsafe {
+            let layout = self
+                .write
+                .CreateTextLayout(text, format, w.max(1.), h.max(1.))?;
+            if let Some(typography) = &self.tabular {
+                let _ = layout.SetTypography(
+                    typography,
+                    DWRITE_TEXT_RANGE {
+                        startPosition: 0,
+                        length: text.len() as u32,
+                    },
+                );
+            }
+            Ok(layout)
+        }
+    }
+    pub fn design_text(
         &self,
         text: &str,
         b: (f32, f32, f32, f32),
@@ -2735,70 +3143,89 @@ impl Canvas {
         ink: u32,
     ) {
         unsafe {
+            let wide: Vec<u16> = text.encode_utf16().collect();
             if let (Ok(format), Ok(brush)) = (self.design_format(style), self.brush(ink)) {
-                self.target.DrawText(
-                    &text.encode_utf16().collect::<Vec<_>>(),
-                    &format,
-                    &rect(b.0, b.1, b.2, b.3),
-                    &brush,
-                    D2D1_DRAW_TEXT_OPTIONS_CLIP,
-                    DWRITE_MEASURING_MODE_NATURAL,
-                );
-            }
-        }
-    }
-    pub unsafe fn design_glass_clock(&self, text: &str, bounds: (f32, f32, f32, f32)) {
-        unsafe {
-            self.design_glass_clock_sized(text, bounds, 36.);
-        }
-    }
-    pub unsafe fn design_glass_clock_sized(
-        &self,
-        text: &str,
-        bounds: (f32, f32, f32, f32),
-        size: f32,
-    ) {
-        unsafe {
-            let Ok(format) = self.design_format((size, 600, 0)) else {
-                return;
-            };
-            let text = text.encode_utf16().collect::<Vec<_>>();
-            let (x, y, w, h) = bounds;
-            // Subpixel rim and shallow lower bevel belong to the glyphs only;
-            // the clock has no glow or translucent rectangular backdrop.
-            for (dx, dy, ink) in [(-0.45, -0.45, 0x58ffffff), (0.55, 0.7, 0x80363840)] {
-                if let Ok(brush) = self.brush(ink) {
+                if text.bytes().any(|byte| byte.is_ascii_digit())
+                    && let Ok(layout) = self.tabular_layout(&wide, &format, b.2, b.3)
+                {
+                    self.target.DrawTextLayout(
+                        Vector2 { X: b.0, Y: b.1 },
+                        &layout,
+                        &brush,
+                        D2D1_DRAW_TEXT_OPTIONS_CLIP,
+                    );
+                } else {
                     self.target.DrawText(
-                        &text,
+                        &wide,
                         &format,
-                        &rect(x + dx, y + dy, w, h),
+                        &rect(b.0, b.1, b.2, b.3),
                         &brush,
                         D2D1_DRAW_TEXT_OPTIONS_CLIP,
                         DWRITE_MEASURING_MODE_NATURAL,
                     );
                 }
             }
+        }
+    }
+    pub fn design_glass_clock(&self, text: &str, bounds: (f32, f32, f32, f32)) {
+        self.design_glass_clock_sized(text, bounds, 36.);
+    }
+    pub fn design_glass_clock_sized(&self, text: &str, bounds: (f32, f32, f32, f32), size: f32) {
+        unsafe {
+            let Ok(format) = self.design_format((size, 600, 0)) else {
+                return;
+            };
+            let text = text.encode_utf16().collect::<Vec<_>>();
+            let (x, y, w, h) = bounds;
+            let layout = self.tabular_layout(&text, &format, w, h).ok();
+            // Subpixel rim and shallow lower bevel belong to the glyphs only;
+            // the clock has no glow or translucent rectangular backdrop.
+            for (dx, dy, ink) in [(-0.45, -0.45, 0x58ffffff), (0.55, 0.7, 0x80363840)] {
+                if let Ok(brush) = self.brush(ink) {
+                    if let Some(layout) = &layout {
+                        self.target.DrawTextLayout(
+                            Vector2 {
+                                X: x + dx,
+                                Y: y + dy,
+                            },
+                            layout,
+                            &brush,
+                            D2D1_DRAW_TEXT_OPTIONS_CLIP,
+                        );
+                    } else {
+                        self.target.DrawText(
+                            &text,
+                            &format,
+                            &rect(x + dx, y + dy, w, h),
+                            &brush,
+                            D2D1_DRAW_TEXT_OPTIONS_CLIP,
+                            DWRITE_MEASURING_MODE_NATURAL,
+                        );
+                    }
+                }
+            }
+            let compact_clock = size <= 24.5;
             let stops = self.target.CreateGradientStopCollection(
                 &[
                     D2D1_GRADIENT_STOP {
                         position: 0.,
-                        color: color(0xf4f7fb),
+                        color: color(if compact_clock { 0xfafcff } else { 0xf4f7fb }),
                     },
                     D2D1_GRADIENT_STOP {
                         position: 0.4,
-                        color: color(0xa8b0bb),
+                        color: color(if compact_clock { 0xd4dde8 } else { 0xa8b0bb }),
                     },
                     D2D1_GRADIENT_STOP {
                         position: 0.48,
-                        color: color(0xe3e8ee),
+                        color: color(if compact_clock { 0xf1f5fa } else { 0xe3e8ee }),
                     },
                     D2D1_GRADIENT_STOP {
                         position: 0.57,
-                        color: color(0x919ba8),
+                        color: color(if compact_clock { 0xc0cad7 } else { 0x919ba8 }),
                     },
                     D2D1_GRADIENT_STOP {
                         position: 1.,
-                        color: color(0x737d8b),
+                        color: color(if compact_clock { 0xaab6c5 } else { 0x737d8b }),
                     },
                 ],
                 D2D1_GAMMA_2_2,
@@ -2817,32 +3244,40 @@ impl Canvas {
                     &stops,
                 )
             {
-                self.target.DrawText(
-                    &text,
-                    &format,
-                    &rect(x, y, w, h),
-                    &brush,
-                    D2D1_DRAW_TEXT_OPTIONS_CLIP,
-                    DWRITE_MEASURING_MODE_NATURAL,
-                );
+                if let Some(layout) = &layout {
+                    self.target.DrawTextLayout(
+                        Vector2 { X: x, Y: y },
+                        layout,
+                        &brush,
+                        D2D1_DRAW_TEXT_OPTIONS_CLIP,
+                    );
+                } else {
+                    self.target.DrawText(
+                        &text,
+                        &format,
+                        &rect(x, y, w, h),
+                        &brush,
+                        D2D1_DRAW_TEXT_OPTIONS_CLIP,
+                        DWRITE_MEASURING_MODE_NATURAL,
+                    );
+                }
             }
         }
     }
-    pub unsafe fn liquid_level(
-        &self,
-        b: (f32, f32, f32, f32),
-        fraction: f32,
-        seconds: f32,
-        ink: u32,
-    ) {
+    pub fn liquid_level(&self, b: (f32, f32, f32, f32), fraction: f32, seconds: f32, ink: u32) {
         unsafe {
             let (x, y, w, h) = b;
+            let radius = if h < 100. { 11. } else { 30. };
+            if fraction >= 0.999 {
+                self.rect(x, y, w, h, radius, ink);
+                return;
+            }
             let mask: ID2D1Geometry = match factory()
                 .and_then(|f| {
                     f.CreateRoundedRectangleGeometry(&D2D1_ROUNDED_RECT {
                         rect: rect(x, y, w, h),
-                        radiusX: if h < 100. { 11. } else { 30. },
-                        radiusY: if h < 100. { 11. } else { 30. },
+                        radiusX: radius,
+                        radiusY: radius,
                     })
                 })
                 .and_then(|m| m.cast())
@@ -2885,10 +3320,10 @@ impl Canvas {
         clippy::too_many_arguments,
         reason = "Drawing text includes its bounds and typography"
     )]
-    pub unsafe fn center(&self, text: &str, x: f32, y: f32, w: f32, size: f32, bold: bool, c: u32) {
+    pub fn center(&self, text: &str, x: f32, y: f32, w: f32, size: f32, bold: bool, c: u32) {
         unsafe { self.label(text, x, y, w, size, bold, c, 1) }
     }
-    pub unsafe fn measure_text(&self, text: &str, size: f32, bold: bool) -> f32 {
+    pub fn measure_text(&self, text: &str, size: f32, bold: bool) -> f32 {
         unsafe {
             let key = ((size * 10.) as u16, bold, 2);
             let mut formats = self.formats.borrow_mut();
@@ -2930,7 +3365,7 @@ impl Canvas {
         clippy::too_many_arguments,
         reason = "Drawing marquee text includes bounds, typography and animation phase"
     )]
-    pub unsafe fn marquee(
+    pub fn marquee(
         &self,
         text: &str,
         x: f32,
@@ -3014,7 +3449,7 @@ impl Canvas {
         clippy::too_many_arguments,
         reason = "Drawing marquee text includes bounds, typography and animation phase"
     )]
-    pub unsafe fn marquee_left(
+    pub fn marquee_left(
         &self,
         text: &str,
         x: f32,
@@ -3098,7 +3533,7 @@ impl Canvas {
         clippy::too_many_arguments,
         reason = "Drawing lyric scroll text includes bounds, typography and progress"
     )]
-    pub unsafe fn lyric_scroll(
+    pub fn lyric_scroll(
         &self,
         text: &str,
         x: f32,
@@ -3228,15 +3663,7 @@ impl Canvas {
             self.target.PopAxisAlignedClip();
         }
     }
-    pub unsafe fn draw_contour(
-        &self,
-        width: f32,
-        height: f32,
-        p: f32,
-        radius: f32,
-        offset: f32,
-        c: u32,
-    ) {
+    pub fn draw_contour(&self, width: f32, height: f32, p: f32, radius: f32, offset: f32, c: u32) {
         unsafe {
             let pts = crate::layout::contour(width, height, p, radius);
             if pts.len() < 3 {
@@ -3332,8 +3759,8 @@ impl Canvas {
             }
         }
     }
-    pub unsafe fn icon(&self, name: &'static str, x: f32, y: f32, size: f32, _c: u32) {
-        unsafe { self.draw_icon(name, x, y, size, 0xffffff) }
+    pub fn icon(&self, name: &'static str, x: f32, y: f32, size: f32, color: u32) {
+        unsafe { self.draw_icon(name, x, y, size, color) }
     }
     unsafe fn draw_icon(&self, name: &'static str, x: f32, y: f32, size: f32, ink: u32) {
         unsafe {
@@ -3382,15 +3809,10 @@ impl Canvas {
             }
         }
     }
-    pub unsafe fn icon_centered(
-        &self,
-        name: &'static str,
-        bounds: (f32, f32, f32, f32),
-        size: f32,
-    ) {
-        unsafe { self.icon_centered_tinted(name, bounds, size, 0xffffff) }
+    pub fn icon_centered(&self, name: &'static str, bounds: (f32, f32, f32, f32), size: f32) {
+        self.icon_centered_tinted(name, bounds, size, 0xffffff)
     }
-    pub unsafe fn icon_centered_tinted(
+    pub fn icon_centered_tinted(
         &self,
         name: &'static str,
         bounds: (f32, f32, f32, f32),
@@ -3420,14 +3842,12 @@ impl Canvas {
             }
         }
     }
-    pub unsafe fn icon_filled(&self, name: &'static str, x: f32, y: f32, size: f32, color: u32) {
-        unsafe {
-            let actual_name = match name {
-                "heart" => "heart-fill",
-                other => other,
-            };
-            self.icon(actual_name, x, y, size, color);
-        }
+    pub fn icon_filled(&self, name: &'static str, x: f32, y: f32, size: f32, color: u32) {
+        let actual_name = match name {
+            "heart" => "heart-fill",
+            other => other,
+        };
+        self.icon(actual_name, x, y, size, color);
     }
     pub unsafe fn save_bmp(&self, path: &Path) -> Result<()> {
         unsafe {
@@ -3461,26 +3881,35 @@ impl Canvas {
 pub(crate) const FOCUS_FILL: u32 = 0x3b2633;
 pub(crate) const WATER_FILL: u32 = 0x262626;
 pub(crate) const TASK_FILL: u32 = 0x1b2521;
+#[cfg(test)]
 pub(crate) const TASK_PROGRESS_FILL: u32 = 0xff76e48b;
-pub(crate) const TASK_ACCENT: u32 = 0x57fa65;
+pub(crate) const TASK_ACCENT: u32 = 0x75d6a0;
+pub(crate) const ASSISTANT_FILL: u32 = 0x1b2b47;
+pub(crate) const ASSISTANT_ACCENT: u32 = 0x7ba4f2;
 pub(crate) const SHELF_FILL: u32 = 0x443621;
 fn material_fill(accent: Option<u32>) -> u32 {
     match accent.map(|c| c & 0xffffff) {
-        Some(0xfa5f5f | 0xe0a3b0 | 0xe6a3af | FOCUS_FILL) => FOCUS_FILL,
-        Some(0x818cf8 | 0xa5b4fc) => 0x45355f,
-        Some(0x5fe0fa | 0x3de8ff | 0x38bdf8 | WATER_FILL) => WATER_FILL,
-        Some(0x5ffa88 | 0x59daa2 | 0x75d6a0 | TASK_FILL | TASK_ACCENT) => TASK_FILL,
-        Some(0xf59e0b | 0xfbbf24 | 0xeec16c | SHELF_FILL) => SHELF_FILL,
+        Some(0xfa5f5f | 0xe0858c | 0xe0a3b0 | 0xe6a3af | 0xe88b4f | 0xff9317 | FOCUS_FILL) => {
+            FOCUS_FILL
+        }
+        Some(0x818cf8 | 0x9da9d8 | 0xa5b4fc | 0xb89ee8) => 0x382d4c,
+        Some(ASSISTANT_FILL | ASSISTANT_ACCENT) => ASSISTANT_FILL,
+        Some(0x5fe0fa | 0x3de8ff | 0x38bdf8 | 0x5cb8d1 | WATER_FILL) => WATER_FILL,
+        Some(0x5ffa88 | 0x59daa2 | TASK_FILL | TASK_ACCENT) => TASK_FILL,
+        Some(0x75e6ba) => 0x19302a,
+        Some(0xf59e0b | 0xfbbf24 | 0xeec16c | 0xe5a95c | SHELF_FILL) => SHELF_FILL,
         _ => 0x1b2228,
     }
 }
 fn material_accent(accent: Option<u32>) -> u32 {
     match material_fill(accent) {
         FOCUS_FILL => 0xe6a3af,
-        WATER_FILL => 0x5fe0fa,
+        WATER_FILL => 0x5cb8d1,
         TASK_FILL => TASK_ACCENT,
-        SHELF_FILL => 0xeec16c,
-        0x45355f => 0xa5b4fc,
+        ASSISTANT_FILL => ASSISTANT_ACCENT,
+        0x19302a => 0x75e6ba,
+        SHELF_FILL => 0xe5a95c,
+        0x382d4c => 0xb89ee8,
         _ => 0xffffff,
     }
 }
@@ -3490,6 +3919,10 @@ pub fn palette(theme: usize) -> [u32; 3] {
         2 => [0x3a3531, 0x2c2825, 0x1b1917],
         _ => [0x2e3135, 0x222529, 0x141619],
     }
+}
+pub(crate) fn compact_glass_alpha(opacity: u8) -> f32 {
+    let t = (f32::from(opacity.max(51) - 51) / (255. - 51.)).clamp(0., 1.);
+    0.26 + 0.30 * t
 }
 pub(super) fn wave_front_color(primary: u32) -> u32 {
     crate::motion::mix(primary, 0xffffff, 0.32)
@@ -3540,7 +3973,7 @@ pub fn wave_height(x: f64, span: f64, phase: f64, back: bool) -> f64 {
 mod waveform_tests {
     use super::*;
     #[test]
-    fn companion_glass_eyes_have_a_light_rim_and_neutral_silver_fill() {
+    fn companion_crescent_moon_renders_radiant_rim_and_silhouette() {
         unsafe {
             let canvas = Canvas::image(65, 42).unwrap();
             canvas.target.BeginDraw();
@@ -3554,13 +3987,31 @@ mod waveform_tests {
                 .unwrap()
                 .CopyPixels(std::ptr::null(), 65 * 4, &mut pixels)
                 .unwrap();
-            let pixel = |y: usize| {
-                let start = (y * 65 + 23) * 4;
-                &pixels[start..start + 3]
+            let pixel = |x: usize, y: usize| {
+                let start = (y * 65 + x) * 4;
+                &pixels[start..start + 4]
             };
-            let (rim, body) = (pixel(18), pixel(23));
-            assert!(rim[2] > body[2].saturating_add(40));
-            assert!(body[2] > 60 && body[0] >= body[1] && body[1] >= body[2]);
+            let mut moon_amber_found = false;
+            let mut silhouette_found = false;
+            for y in 0..42 {
+                for x in 0..65 {
+                    let px = pixel(x, y);
+                    if px[3] > 0 && px[2] > 180 && px[1] > 120 {
+                        moon_amber_found = true;
+                    }
+                    if px[3] > 0 && px[0] > 40 && px[2] < 120 && px[1] < 120 {
+                        silhouette_found = true;
+                    }
+                }
+            }
+            assert!(
+                moon_amber_found,
+                "Crescent moon renders with warm amber gradient"
+            );
+            assert!(
+                silhouette_found,
+                "Seated character silhouette renders in moon cradle"
+            );
         }
     }
     #[test]
@@ -4314,6 +4765,69 @@ mod waveform_tests {
     }
 
     #[test]
+    fn monitor_badges_match_black_surface_and_render_load_bars() {
+        unsafe {
+            use crate::monitor::{Badges, Monitor};
+
+            let outline = ShellOutline {
+                floating: 1.,
+                width: 250.,
+                height: 34.,
+                shape: 0.,
+                radius: 37.,
+                offset: 150.,
+            };
+            let badges = Badges::new(outline);
+            let dpi = crate::dpi::Scale::new(192);
+            let width = dpi.px(550) as usize;
+            let height = dpi.px(43) as usize;
+            let render_pixels = |usage| {
+                let canvas = Canvas::image_at_dpi(width as u32, height as u32, dpi).unwrap();
+                canvas.begin_shell_palette([0x203040; 3], outline).unwrap();
+                canvas.finish_shell_clip();
+                Monitor::with_usage(usage)
+                    .with_network(2.4 * 1024. * 1024., 128. * 1024.)
+                    .draw_badges(&canvas, Badges::new(outline));
+                canvas.end().unwrap();
+                let mut pixels = vec![0; width * height * 4];
+                canvas
+                    .bitmap
+                    .as_ref()
+                    .unwrap()
+                    .CopyPixels(std::ptr::null(), (width * 4) as u32, &mut pixels)
+                    .unwrap();
+                pixels
+            };
+            let pixel = |pixels: &[u8], x: f32, y: f32| {
+                let px = dpi.physical(x).round() as usize;
+                let py = dpi.physical(y).round() as usize;
+                let i = (py * width + px) * 4;
+                (pixels[i + 2], pixels[i + 1], pixels[i], pixels[i + 3])
+            };
+
+            let normal = render_pixels([Some(18.), Some(45.), Some(2.)]);
+            let (nx, ny, nw, nh) = badges.net;
+            // Round NET badge sits cleanly beside CPU with a transparent gap and cyan ring arc.
+            assert_eq!(pixel(&normal, nx + nw + 3., ny + nh / 2.).3, 0);
+            let net_ring_top = pixel(&normal, nx + nw / 2. + 4., ny + 2.8);
+            assert!(net_ring_top.2 > 150 && net_ring_top.1 > 120);
+            let (mx, my, _, _) = badges.memory;
+            // Badge body shares the exact pure black matte surface with the island.
+            assert_eq!(pixel(&normal, mx + 20., my + 24.), (0, 0, 0, 255));
+            // RAM active bar at 45% paints periwinkle blue, GPU 2% paints a lavender tick.
+            let ram_normal = pixel(&normal, mx + 14., my + 19.3);
+            assert!(ram_normal.2 > ram_normal.0 && ram_normal.2 > 180);
+            let gpu_low = pixel(&normal, mx + 63.5, my + 19.3);
+            assert!(gpu_low.2 > 180 && gpu_low.0 > 150);
+
+            // High-load (>= 85%) shifts CPU ring and RAM bar to warm amber.
+            let hot = render_pixels([Some(91.), Some(88.), Some(76.)]);
+            let ram_hot = pixel(&hot, mx + 14., my + 19.3);
+            assert!(ram_hot.0 > 200 && ram_hot.1 > 140 && ram_hot.2 < 120);
+        }
+    }
+
+    #[test]
     #[ignore = "Creates two small temporary windows to sample DWM composition; run explicitly on an unlocked desktop"]
     fn desktop_compositor_preserves_shell_alpha() {
         let _buffered_paint = crate::input::BufferedPainting::new().unwrap();
@@ -4332,9 +4846,7 @@ mod waveform_tests {
                 if msg == WM_PAINT && crate::input::paint_opaque(hwnd, original) {
                     return windows::Win32::Foundation::LRESULT(0);
                 }
-                let result = CallWindowProcW(original, hwnd, msg, wp, lp);
-                crate::input::refresh_opaque(hwnd, msg);
-                result
+                crate::input::call_opaque(hwnd, original, msg, wp, lp)
             }
         }
         unsafe extern "system" fn wndproc(
@@ -4775,6 +5287,267 @@ mod waveform_tests {
                 .expect("CopyPixels");
             let r2 = pixels2[offset + 2];
             assert_eq!(r2, 0, "Heart interior must be hollow/empty when not filled");
+        }
+    }
+    #[test]
+    fn liquid_glass_plate_renders_subtle_sheen_and_icon_preserves_solid_tint() {
+        unsafe {
+            let canvas = Canvas::image(48, 48).expect("Canvas creation");
+            canvas.target.BeginDraw();
+            canvas.target.Clear(Some(&color(0x0a0a0c)));
+            // Render liquid glass background plate
+            canvas.liquid_glass(6., 6., 36., 36., 10., Some(0x5fe0fa), true, false);
+            // Render icon with solid cyan tint
+            canvas.icon("droplet", 16., 16., 16., 0x5fe0fa);
+            canvas.end().expect("end draw");
+            let mut pixels = vec![0u8; 48 * 48 * 4];
+            canvas
+                .bitmap
+                .as_ref()
+                .unwrap()
+                .CopyPixels(std::ptr::null(), 48 * 4, &mut pixels)
+                .expect("CopyPixels");
+            let pixel = |x: usize, y: usize| &pixels[(y * 48 + x) * 4..(y * 48 + x) * 4 + 4];
+
+            // 1. Plate edge has top rim brighter than bottom rim
+            let top_rim = pixel(24, 7);
+            let bottom_rim = pixel(24, 41);
+            assert!(
+                top_rim[0] >= bottom_rim[0] && top_rim[1] >= bottom_rim[1],
+                "Liquid glass rim highlight is brighter at the top"
+            );
+
+            // 2. The droplet outline icon stroke pixels inside 16..32 have cyan tint (b > 150, g > 150)
+            let mut cyan_stroke_found = false;
+            for iy in 16..32 {
+                for ix in 16..32 {
+                    let px = pixel(ix, iy);
+                    if px[0] > 150 && px[1] > 150 {
+                        cyan_stroke_found = true;
+                        assert_eq!(px[3], 255, "Icon stroke has 100% solid opacity");
+                        break;
+                    }
+                }
+                if cyan_stroke_found {
+                    break;
+                }
+            }
+            assert!(
+                cyan_stroke_found,
+                "Droplet outline stroke preserves solid cyan tint"
+            );
+        }
+    }
+    #[test]
+    fn compact_liquid_glass_keeps_translucent_body_specular_rim_and_solid_foreground() {
+        unsafe {
+            use crate::monitor::{Badges, Monitor};
+
+            let outline = ShellOutline {
+                floating: 1.,
+                width: 148.,
+                height: 34.,
+                shape: 1. - 9. / 14.,
+                radius: 37.,
+                offset: (550. - 148.) / 2.,
+            };
+            let glass_alpha = compact_glass_alpha(218);
+            let canvas = Canvas::image(550, 43).expect("Canvas creation");
+            canvas
+                .begin_shell_surface(palette(0), outline, 1., glass_alpha)
+                .expect("begin_shell_surface");
+            canvas.presence_eyes(
+                (outline.offset, 0., 60., outline.height),
+                crate::mascot::EyePose::default(),
+            );
+            canvas.design_glass_clock_sized("11:00", (outline.offset + 76., 2., 58., 30.), 20.);
+            canvas.draw_shell_glass_rim(outline, 1.);
+            canvas.finish_shell_clip();
+            let badges = Badges::new(outline);
+            Monitor::with_usage([Some(18.), Some(45.), Some(12.)])
+                .with_network(2.4 * 1024. * 1024., 128. * 1024.)
+                .draw_badges_glass(&canvas, Badges::new(outline), 1., glass_alpha);
+            canvas.end().expect("end draw");
+
+            let mut pixels = vec![0u8; 550 * 43 * 4];
+            canvas
+                .bitmap
+                .as_ref()
+                .unwrap()
+                .CopyPixels(std::ptr::null(), 550 * 4, &mut pixels)
+                .expect("CopyPixels");
+            let px = |x: usize, y: usize| {
+                let i = (y * 550 + x) * 4;
+                (pixels[i + 2], pixels[i + 1], pixels[i], pixels[i + 3])
+            };
+
+            assert_eq!(px((outline.offset - 3.) as usize, 17).3, 0);
+            assert_eq!(px((outline.offset + outline.width + 3.) as usize, 17).3, 0);
+
+            let shell_body = px((outline.offset + 68.) as usize, 17);
+            assert!(
+                (90..190).contains(&shell_body.3),
+                "Compact shell body must be translucent smoked glass, got {:?}",
+                shell_body
+            );
+            let shell_top_left_rim = px((outline.offset + outline.width * 0.16) as usize, 0);
+            let shell_top_right_rim = px((outline.offset + outline.width * 0.84) as usize, 0);
+            let shell_bottom_right_rim = px((outline.offset + outline.width * 0.84) as usize, 33);
+            assert!(
+                shell_top_left_rim.0 > shell_body.0 + 18,
+                "Center pill top-left specular arc {:?} must exceed body {:?}",
+                shell_top_left_rim,
+                shell_body
+            );
+            assert!(
+                shell_top_left_rim.0 > shell_top_right_rim.0 + 18,
+                "Top-left specular arc {:?} must fade along top-right {:?}",
+                shell_top_left_rim,
+                shell_top_right_rim
+            );
+            assert!(
+                shell_bottom_right_rim.0 > shell_top_right_rim.0 + 10,
+                "Opposing bottom-right caustic arc {:?} must catch more light than top-right {:?}",
+                shell_bottom_right_rim,
+                shell_top_right_rim
+            );
+
+            let (mx, my, mw, mh) = badges.memory;
+            let badge_body = px((mx + 20.) as usize, (my + 24.) as usize);
+            assert!(
+                (90..190).contains(&badge_body.3),
+                "Monitor badge body must be translucent smoked glass, got {:?}",
+                badge_body
+            );
+            let badge_top_left_rim = px((mx + mw * 0.16) as usize, my.round() as usize);
+            let badge_bot_right_rim =
+                px((mx + mw * 0.84) as usize, (my + mh - 1.).round() as usize);
+            assert!(
+                badge_top_left_rim.0 > badge_body.0 + 15,
+                "Monitor badge top-left rim {:?} must exceed body {:?}",
+                badge_top_left_rim,
+                badge_body
+            );
+            assert!(
+                badge_bot_right_rim.0 > badge_body.0 + 8,
+                "Monitor badge bottom-right caustic rim {:?} must exceed body {:?}",
+                badge_bot_right_rim,
+                badge_body
+            );
+
+            let mut solid_clock = false;
+            for y in 6..28 {
+                for x in (outline.offset as usize + 76)..(outline.offset as usize + 132) {
+                    let p = px(x, y);
+                    if p.0 > 200 && p.3 == 255 {
+                        solid_clock = true;
+                        break;
+                    }
+                }
+            }
+            assert!(
+                solid_clock,
+                "Compact clock text must render at 100% solid opacity"
+            );
+
+            let mut solid_mascot = false;
+            for y in 6..28 {
+                for x in (outline.offset as usize + 8)..(outline.offset as usize + 48) {
+                    let p = px(x, y);
+                    if p.0 > 200 && p.3 == 255 {
+                        solid_mascot = true;
+                        break;
+                    }
+                }
+            }
+            assert!(
+                solid_mascot,
+                "Compact mascot must render at 100% solid opacity"
+            );
+
+            let ram_bar = px((mx + 14.) as usize, (my + 19.) as usize);
+            assert_eq!(
+                ram_bar.3, 255,
+                "Active monitor load bar must stay 100% solid, got {:?}",
+                ram_bar
+            );
+        }
+    }
+    #[test]
+    fn peek_liquid_glass_keeps_translucent_body_specular_rim_and_solid_foreground() {
+        unsafe {
+            let outline = ShellOutline {
+                floating: 1.,
+                width: 591.,
+                height: 101.,
+                shape: 1.,
+                radius: 37.,
+                offset: 0.,
+            };
+            let glass_alpha = compact_glass_alpha(242);
+            let canvas = Canvas::image(591, 101).expect("Canvas creation");
+            canvas
+                .begin_shell_surface(palette(0), outline, 1., glass_alpha)
+                .expect("begin_shell_surface");
+            canvas.design_glass_clock("11.55", (71., 2., 147., 57.6));
+            canvas.draw_shell_glass_rim(outline, 1.);
+            canvas.finish_shell_clip();
+            canvas.end().expect("end draw");
+
+            let mut pixels = vec![0u8; 591 * 101 * 4];
+            canvas
+                .bitmap
+                .as_ref()
+                .unwrap()
+                .CopyPixels(std::ptr::null(), 591 * 4, &mut pixels)
+                .expect("CopyPixels");
+            let px = |x: usize, y: usize| {
+                let i = (y * 591 + x) * 4;
+                (pixels[i + 2], pixels[i + 1], pixels[i], pixels[i + 3])
+            };
+
+            let peek_body = px(295, 50);
+            assert!(
+                (110..220).contains(&peek_body.3),
+                "Peek shell body must be translucent smoked glass, got {:?}",
+                peek_body
+            );
+            let peek_top_left_rim = px(95, 0);
+            let peek_top_right_rim = px(495, 0);
+            let peek_bot_right_rim = px(495, 100);
+            assert!(
+                peek_top_left_rim.0 > peek_body.0 + 18,
+                "Peek top-left specular arc {:?} must exceed body {:?}",
+                peek_top_left_rim,
+                peek_body
+            );
+            assert!(
+                peek_top_left_rim.0 > peek_top_right_rim.0 + 18,
+                "Peek top-left specular arc {:?} must fade along top-right {:?}",
+                peek_top_left_rim,
+                peek_top_right_rim
+            );
+            assert!(
+                peek_bot_right_rim.0 > peek_top_right_rim.0 + 10,
+                "Peek bottom-right caustic arc {:?} must catch light vs top-right {:?}",
+                peek_bot_right_rim,
+                peek_top_right_rim
+            );
+
+            let mut solid_clock = false;
+            for y in 8..50 {
+                for x in 72..210 {
+                    let p = px(x, y);
+                    if p.0 > 200 && p.3 == 255 {
+                        solid_clock = true;
+                        break;
+                    }
+                }
+            }
+            assert!(
+                solid_clock,
+                "Peek clock text must render at 100% solid opacity"
+            );
         }
     }
 }

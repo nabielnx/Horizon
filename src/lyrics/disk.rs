@@ -12,7 +12,7 @@ const LIMIT: usize = 8 * 1024 * 1024;
 const RECORD_LIMIT: usize = 256;
 
 #[derive(Clone, Serialize, Deserialize)]
-pub(super) struct Record {
+pub(crate) struct Record {
     #[serde(default)]
     pub format_version: u8,
     pub title: String,
@@ -24,14 +24,14 @@ pub(super) struct Record {
     pub lines: Vec<Line>,
 }
 
-pub(super) fn now() -> u64 {
+pub(crate) fn now() -> u64 {
     std::time::SystemTime::now()
         .duration_since(std::time::UNIX_EPOCH)
         .unwrap_or_default()
         .as_secs()
 }
 
-pub(super) fn read(path: &Path) -> Vec<Record> {
+pub(crate) fn read(path: &Path) -> Vec<Record> {
     let load = || -> Option<Vec<Record>> {
         if std::fs::metadata(path).ok()?.len() > LIMIT as u64 {
             return None;
@@ -69,7 +69,7 @@ fn valid(r: &Record, now: u64) -> bool {
         })
 }
 
-pub(super) fn matching(
+pub(crate) fn matching(
     path: &Path,
     title: &str,
     artist: &str,
@@ -132,7 +132,7 @@ pub(super) fn matching(
     matched
 }
 
-pub(super) fn write(path: &Path, records: &[Record]) -> io::Result<()> {
+pub(crate) fn write(path: &Path, records: &[Record]) -> io::Result<()> {
     let mut rows: Vec<_> = records
         .iter()
         .filter(|r| !r.lines.is_empty() && r.duration > 0 && r.expires > now())

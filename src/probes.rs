@@ -820,6 +820,9 @@ impl MotionProbe {
                 due: None,
                 notified: false,
                 priority: 0,
+                workspace: String::new(),
+                remind_minutes: None,
+                lead_notified: false,
             });
             w.expanded = true;
             w.expansion = 1.;
